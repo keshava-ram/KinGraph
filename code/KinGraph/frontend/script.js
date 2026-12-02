@@ -21,15 +21,43 @@ const state = {
     panY: 0,
     isPanning: false,
     startX: 0,
-    startY: 0
+    startY: 0,
+    nodePositions: new Map(),
+    cameraAnimFrame: null,
+    pendingFitTimer: null
 };
 
 // ================= INITIALIZATION =================
+function initTheme() {
+    let saved = 'light';
+    try { saved = localStorage.getItem('kingraph-theme') || 'light'; } catch (_) {}
+    document.documentElement.dataset.theme = saved;
+}
+
+function toggleTheme() {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem('kingraph-theme', next); } catch (_) {}
+    renderHeroPreview();
+}
+
 document.addEventListener('DOMContentLoaded', () => {
+    initTheme();
     initTabs();
     initSvgControls();
+    initConnectValidation();
     loadAllData();
+    setTimeout(updateNavMorphPill, 60);
+    window.addEventListener('resize', updateNavMorphPill);
 });
+
+function updateNavMorphPill() {
+    const pill = document.getElementById('navMorphPill');
+    const activeBtn = document.querySelector('.nav-btn.active');
+    if (!pill || !activeBtn) return;
+    pill.style.left = `${activeBtn.offsetLeft}px`;
+    pill.style.width = `${activeBtn.offsetWidth}px`;
+}
 
 function initTabs() {
     const navButtons = document.querySelectorAll('.nav-btn');
@@ -49,9 +77,14 @@ function switchTab(tabName) {
     document.querySelectorAll('.tab-pane').forEach(pane => {
         pane.classList.toggle('active', pane.id === `tab-${tabName}`);
     });
+    updateNavMorphPill();
 
     if (tabName === 'tree') {
-        setTimeout(() => fitView(), 50);
+        if (state.pendingFitTimer) clearTimeout(state.pendingFitTimer);
+        state.pendingFitTimer = setTimeout(() => {
+            state.pendingFitTimer = null;
+            fitView();
+        }, 50);
     } else if (tabName === 'dashboard') {
         fetchStats();
     }
@@ -197,16 +230,15 @@ function renderTreeSvg() {
         });
     });
 
+    state.nodePositions = positions;
+
     // 3. Render Generation marker lines
     sortedGens.forEach((gen, gIdx) => {
         const y = 60 + gIdx * ySpacing;
         const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
         text.setAttribute('x', '20');
         text.setAttribute('y', y + cardHeight / 2 + 5);
-        text.setAttribute('fill', '#475569');
-        text.setAttribute('font-size', '12');
-        text.setAttribute('font-weight', '700');
-        text.setAttribute('font-family', 'var(--font-mono)');
+        text.setAttribute('class', 'gen-lane-label');
         text.textContent = `GEN ${gen}`;
         group.appendChild(text);
     });
@@ -268,11 +300,16 @@ function renderTreeSvg() {
         const isSelected = state.selectedPersonId === person.id;
         const isHighlighted = state.highlightedNodeIds.has(person.id);
         const hasHighlightActive = state.highlightedNodeIds.size > 0 || isSelected;
+        const isDeceased = !person.is_living || person.death_year > 0;
 
         const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
         g.setAttribute('transform', `translate(${pos.x}, ${pos.y})`);
         g.setAttribute('class', 'tree-node-card');
         g.dataset.id = person.id;
+
+        if (isDeceased) {
+            g.classList.add('deceased');
+        }
 
         if (isSelected) {
             g.classList.add('selected');
@@ -288,6 +325,9 @@ function renderTreeSvg() {
         rect.setAttribute('width', cardWidth);
         rect.setAttribute('height', cardHeight);
         rect.setAttribute('class', 'node-rect');
+        if (isDeceased) {
+            rect.setAttribute('stroke-dasharray', '4, 3');
+        }
         g.appendChild(rect);
 
         // Header strip
@@ -296,6 +336,17 @@ function renderTreeSvg() {
         header.setAttribute('height', '26');
         header.setAttribute('class', 'node-header-bg');
         g.appendChild(header);
+
+        // Left 3px generation accent bar
+        const genBucket = (((person.generation || 1) - 1) % 4) + 1;
+        const accentBar = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        accentBar.setAttribute('x', '1');
+        accentBar.setAttribute('y', '1');
+        accentBar.setAttribute('width', '3');
+        accentBar.setAttribute('height', String(cardHeight - 2));
+        accentBar.setAttribute('rx', '1.5');
+        accentBar.setAttribute('class', `node-gen-accent-${genBucket}`);
+        g.appendChild(accentBar);
 
         // ID badge
         const idText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
@@ -353,13 +404,65 @@ function truncateString(str, max) {
     return str.length > max ? str.substring(0, max - 1) + '…' : str;
 }
 
-// ================= ZOOM & PAN ENGINE =================
+// ================= ZOOM, PAN & CAMERA GLIDE ENGINE =================
+function cancelCameraGlide() {
+    if (state.cameraAnimFrame !== null) {
+        cancelAnimationFrame(state.cameraAnimFrame);
+        state.cameraAnimFrame = null;
+    }
+}
+
+function glideCameraTo(targetPanX, targetPanY, targetZoom, duration = 300) {
+    cancelCameraGlide();
+
+    const clampedZoom = Math.min(Math.max(targetZoom, 0.3), 2.5);
+    const startPanX = state.panX;
+    const startPanY = state.panY;
+    const startZoom = state.zoom;
+
+    if (
+        Math.abs(targetPanX - startPanX) < 0.5 &&
+        Math.abs(targetPanY - startPanY) < 0.5 &&
+        Math.abs(clampedZoom - startZoom) < 0.002
+    ) {
+        state.panX = targetPanX;
+        state.panY = targetPanY;
+        state.zoom = clampedZoom;
+        applyTransform();
+        return;
+    }
+
+    const startTime = performance.now();
+    function step(now) {
+        const t = Math.min((now - startTime) / duration, 1);
+        const ease = 1 - Math.pow(1 - t, 3); // cubic ease-out
+
+        state.panX = startPanX + (targetPanX - startPanX) * ease;
+        state.panY = startPanY + (targetPanY - startPanY) * ease;
+        state.zoom = startZoom + (clampedZoom - startZoom) * ease;
+        applyTransform();
+
+        if (t < 1) {
+            state.cameraAnimFrame = requestAnimationFrame(step);
+        } else {
+            state.panX = targetPanX;
+            state.panY = targetPanY;
+            state.zoom = clampedZoom;
+            applyTransform();
+            state.cameraAnimFrame = null;
+        }
+    }
+
+    state.cameraAnimFrame = requestAnimationFrame(step);
+}
+
 function initSvgControls() {
     const viewport = document.getElementById('svgViewport');
     if (!viewport) return;
 
     viewport.addEventListener('mousedown', (e) => {
         if (e.target.closest('.tree-node-card')) return;
+        cancelCameraGlide();
         state.isPanning = true;
         state.startX = e.clientX - state.panX;
         state.startY = e.clientY - state.panY;
@@ -378,6 +481,7 @@ function initSvgControls() {
 
     viewport.addEventListener('wheel', (e) => {
         e.preventDefault();
+        cancelCameraGlide();
         const factor = e.deltaY < 0 ? 1.1 : 0.9;
         const newZoom = Math.min(Math.max(0.3, state.zoom * factor), 2.5);
         state.zoom = newZoom;
@@ -393,28 +497,187 @@ function applyTransform() {
 }
 
 function zoomIn() {
+    cancelCameraGlide();
     state.zoom = Math.min(state.zoom * 1.2, 2.5);
     applyTransform();
 }
 
 function zoomOut() {
+    cancelCameraGlide();
     state.zoom = Math.max(state.zoom / 1.2, 0.3);
     applyTransform();
 }
 
 function resetZoom() {
-    state.zoom = 1;
-    state.panX = 40;
-    state.panY = 30;
-    applyTransform();
+    glideCameraTo(40, 30, 1);
 }
 
 function fitView() {
-    resetZoom();
+    const viewport = document.getElementById('svgViewport');
+    const group = document.getElementById('treeGroup');
+    if (!viewport || !group) {
+        glideCameraTo(40, 30, 1);
+        return;
+    }
+
+    const vpRect = viewport.getBoundingClientRect();
+    if (vpRect.width <= 0 || vpRect.height <= 0 || state.people.length === 0) {
+        glideCameraTo(40, 30, 1);
+        return;
+    }
+
+    const bbox = group.getBBox();
+    if (bbox.width <= 0 || bbox.height <= 0) {
+        glideCameraTo(40, 30, 1);
+        return;
+    }
+
+    const pad = 40;
+    const scaleX = (vpRect.width - pad * 2) / bbox.width;
+    const scaleY = (vpRect.height - pad * 2) / bbox.height;
+    const targetZoom = Math.min(Math.max(Math.min(scaleX, scaleY), 0.3), 1.35);
+    const targetPanX = (vpRect.width - bbox.width * targetZoom) / 2 - bbox.x * targetZoom;
+    const targetPanY = (vpRect.height - bbox.height * targetZoom) / 2 - bbox.y * targetZoom;
+
+    glideCameraTo(targetPanX, targetPanY, targetZoom);
+}
+
+function focusOnPerson(personId) {
+    const pos = state.nodePositions.get(personId);
+    const viewport = document.getElementById('svgViewport');
+    if (!pos || !viewport) return;
+
+    const vpRect = viewport.getBoundingClientRect();
+    if (vpRect.width <= 0 || vpRect.height <= 0) return;
+
+    const cardWidth = 180;
+    const cardHeight = 85;
+    const targetZoom = Math.min(Math.max(state.zoom, 1), 1.35);
+    const targetPanX = vpRect.width / 2 - (pos.x + cardWidth / 2) * targetZoom;
+    const targetPanY = vpRect.height / 2 - (pos.y + cardHeight / 2) * targetZoom;
+
+    glideCameraTo(targetPanX, targetPanY, targetZoom);
+}
+
+function exportTreeSvg() {
+    const svg = document.getElementById('familyTreeSvg');
+    const group = document.getElementById('treeGroup');
+    if (!svg || !group || state.people.length === 0) {
+        showToast('No family tree nodes available to export.', 'error');
+        return;
+    }
+
+    const bbox = group.getBBox();
+    if (bbox.width <= 0 || bbox.height <= 0) {
+        showToast('Switch to Tree Studio once so the SVG layout can be measured.', 'error');
+        return;
+    }
+
+    const pad = 36;
+    const vx = Math.floor(bbox.x - pad);
+    const vy = Math.floor(bbox.y - pad);
+    const vw = Math.ceil(bbox.width + pad * 2);
+    const vh = Math.ceil(bbox.height + pad * 2);
+
+    const cs = getComputedStyle(document.documentElement);
+    const v = (name, fallback) => cs.getPropertyValue(name).trim() || fallback;
+    const isDark = document.documentElement.dataset.theme === 'dark';
+
+    const bgPaper = v('--bg-paper', isDark ? '#1c1a17' : '#fdfbf7');
+    const bgRecessed = v('--bg-recessed', isDark ? '#26231f' : '#e9e3d5');
+    const textPrimary = v('--text-primary', isDark ? '#eae4d8' : '#171614');
+    const textSecondary = v('--text-secondary', isDark ? '#b8b1a5' : '#4e4a44');
+    const textMuted = v('--text-muted', isDark ? '#847d73' : '#7b756c');
+    const terracotta = v('--terracotta', isDark ? '#e06346' : '#c84b31');
+    const terracottaSoft = v('--terracotta-soft', isDark ? '#2e1d19' : '#f9e8e3');
+    const cobalt = v('--cobalt', isDark ? '#6ba3d6' : '#245580');
+    const cobaltSoft = v('--cobalt-soft', isDark ? '#192634' : '#e6eff6');
+    const sage = v('--sage', isDark ? '#63b08b' : '#2a6f4e');
+    const ochre = v('--ochre', isDark ? '#dfa542' : '#c2841b');
+
+    const cardFill = isDark ? '#1c1a17' : '#fdfbf7';
+    const cardStroke = isDark ? '#4c473f' : '#171614';
+    const selectedFill = isDark ? '#2d251b' : '#fbf2de';
+    const ancFill = isDark ? '#192634' : cobaltSoft;
+    const descFill = isDark ? '#2e1d19' : terracottaSoft;
+    const edgeColor = isDark ? '#787166' : '#5c5852';
+
+    const clone = svg.cloneNode(true);
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('viewBox', `${vx} ${vy} ${vw} ${vh}`);
+    clone.setAttribute('width', String(vw));
+    clone.setAttribute('height', String(vh));
+
+    const clonedGroup = clone.querySelector('#treeGroup');
+    if (clonedGroup) clonedGroup.removeAttribute('transform');
+
+    const arrowDefault = clone.querySelector('#arrowhead polygon');
+    if (arrowDefault) arrowDefault.setAttribute('fill', edgeColor);
+    const arrowAnc = clone.querySelector('#arrowhead-ancestor polygon');
+    if (arrowAnc) arrowAnc.setAttribute('fill', cobalt);
+    const arrowDesc = clone.querySelector('#arrowhead-descendant polygon');
+    if (arrowDesc) arrowDesc.setAttribute('fill', terracotta);
+
+    const defs = clone.querySelector('defs') || clone.insertBefore(document.createElementNS('http://www.w3.org/2000/svg', 'defs'), clone.firstChild);
+    const styleEl = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+    styleEl.textContent = `
+        .gen-lane-label { fill: ${textMuted}; font-size: 12px; font-weight: 700; font-family: "IBM Plex Mono", ui-monospace, monospace; }
+        .tree-edge { fill: none; }
+        .edge-parent-child { stroke: ${edgeColor}; stroke-width: 1.75; }
+        .edge-spouse { stroke: ${ochre}; stroke-width: 2; stroke-dasharray: 5, 4; }
+        .highlight-ancestor { stroke: ${cobalt}; stroke-width: 2.6; stroke-dasharray: 8, 5; }
+        .highlight-descendant { stroke: ${terracotta}; stroke-width: 2.6; stroke-dasharray: 8, 5; }
+        .tree-node-card .node-rect { fill: ${cardFill}; stroke: ${cardStroke}; stroke-width: 1.5; rx: 5; }
+        .tree-node-card .node-header-bg { fill: ${bgRecessed}; rx: 4; }
+        .tree-node-card.deceased .node-rect { stroke-dasharray: 4, 3; }
+        .tree-node-card.selected .node-rect { fill: ${selectedFill}; stroke: ${terracotta}; stroke-width: 2.6; }
+        .tree-node-card.selected .node-header-bg { fill: ${terracotta}; }
+        .tree-node-card.selected .node-id-badge, .tree-node-card.selected .node-gen-badge { fill: #fdfbf7; }
+        .tree-node-card.ancestor-highlight .node-rect { fill: ${ancFill}; stroke: ${cobalt}; stroke-width: 2.4; }
+        .tree-node-card.descendant-highlight .node-rect { fill: ${descFill}; stroke: ${terracotta}; stroke-width: 2.4; }
+        .tree-node-card.dimmed { opacity: 0.3; }
+        .node-gen-accent-1 { fill: ${terracotta}; }
+        .node-gen-accent-2 { fill: ${cobalt}; }
+        .node-gen-accent-3 { fill: ${sage}; }
+        .node-gen-accent-4 { fill: ${ochre}; }
+        .node-id-badge, .node-gen-badge { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 10px; font-weight: 600; fill: ${textSecondary}; }
+        .node-name { font-family: "Space Grotesk", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; font-weight: 700; fill: ${textPrimary}; }
+        .node-subtext { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 10.5px; fill: ${textMuted}; }
+    `;
+    defs.appendChild(styleEl);
+
+    const bgRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    bgRect.setAttribute('x', String(vx));
+    bgRect.setAttribute('y', String(vy));
+    bgRect.setAttribute('width', String(vw));
+    bgRect.setAttribute('height', String(vh));
+    bgRect.setAttribute('fill', bgPaper);
+    if (clonedGroup) {
+        clone.insertBefore(bgRect, clonedGroup);
+    } else {
+        clone.appendChild(bgRect);
+    }
+
+    const svgData = '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(clone);
+    const blob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'kingraph-tree.svg';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Exported kingraph-tree.svg', 'success');
 }
 
 // ================= PERSON INSPECTION =================
-async function selectPerson(personId) {
+async function selectPerson(personId, options = {}) {
+    if (options.focus && state.pendingFitTimer) {
+        clearTimeout(state.pendingFitTimer);
+        state.pendingFitTimer = null;
+    }
+
     state.selectedPersonId = personId;
 
     // Enable toolbar buttons
@@ -485,6 +748,9 @@ async function selectPerson(personId) {
         }
 
         renderTreeSvg();
+        if (options.focus) {
+            focusOnPerson(personId);
+        }
     } catch (err) {
         showToast('Error loading person details: ' + err.message, 'error');
     }
@@ -718,7 +984,7 @@ async function analyzeRelationship() {
 
 function selectPersonAndInspect(id) {
     switchTab('tree');
-    selectPerson(id);
+    selectPerson(id, { focus: true });
 }
 
 // ================= ROSTER TABLE =================
@@ -818,6 +1084,86 @@ async function handleAddMemberSubmit(e) {
     }
 }
 
+function initConnectValidation() {
+    const selA = document.getElementById('connectPersonA');
+    const selB = document.getElementById('connectPersonB');
+    if (selA) selA.addEventListener('change', validateConnectSelection);
+    if (selB) selB.addEventListener('change', validateConnectSelection);
+    document.querySelectorAll('input[name="relType"]').forEach(radio => {
+        radio.addEventListener('change', validateConnectSelection);
+    });
+}
+
+function findParentChildPath(startId, targetId) {
+    const adj = new Map();
+    state.parentChildEdges.forEach(edge => {
+        if (!adj.has(edge.parent_id)) adj.set(edge.parent_id, []);
+        adj.get(edge.parent_id).push(edge.child_id);
+    });
+
+    const queue = [[startId]];
+    const visited = new Set([startId]);
+
+    while (queue.length > 0) {
+        const path = queue.shift();
+        const curr = path[path.length - 1];
+        if (curr === targetId) return path;
+
+        const children = adj.get(curr) || [];
+        for (const nextId of children) {
+            if (!visited.has(nextId)) {
+                visited.add(nextId);
+                queue.push([...path, nextId]);
+            }
+        }
+    }
+    return null;
+}
+
+function getPersonLabel(id) {
+    const p = state.people.find(x => x.id === id);
+    return p ? `${p.name} (${p.id})` : id;
+}
+
+function validateConnectSelection() {
+    const warnBox = document.getElementById('connectWarning');
+    const selA = document.getElementById('connectPersonA');
+    const selB = document.getElementById('connectPersonB');
+    const relInput = document.querySelector('input[name="relType"]:checked');
+    if (!warnBox || !selA || !selB || !relInput) return true;
+
+    const relType = relInput.value;
+    const aId = selA.value;
+    const bId = selB.value;
+
+    if (!aId || !bId) {
+        warnBox.style.display = 'none';
+        warnBox.innerText = '';
+        return true;
+    }
+
+    if (aId === bId) {
+        warnBox.innerText = relType === 'parent_child'
+            ? `⚠ Self-link detected: ${getPersonLabel(aId)} cannot be their own parent and child.`
+            : `⚠ Self-link detected: ${getPersonLabel(aId)} cannot be connected as their own spouse.`;
+        warnBox.style.display = 'block';
+        return false;
+    }
+
+    if (relType === 'parent_child') {
+        const reachPath = findParentChildPath(bId, aId);
+        if (reachPath) {
+            warnBox.innerText = `⛔ Cycle detected: ${getPersonLabel(bId)} can already reach ${getPersonLabel(aId)} (${reachPath.join(' → ')}). Setting ${getPersonLabel(aId)} as parent of ${getPersonLabel(bId)} would create an ancestral loop.`;
+            warnBox.style.display = 'block';
+            return false;
+        }
+    }
+
+    warnBox.style.display = 'none';
+    warnBox.innerText = '';
+    return true;
+}
+
 function openConnectModal() {
     populatePersonDropdowns();
     document.getElementById('connectWarning').style.display = 'none';
@@ -825,6 +1171,7 @@ function openConnectModal() {
         const selA = document.getElementById('connectPersonA');
         if (selA) selA.value = state.selectedPersonId;
     }
+    updateConnectFormLabels();
     openModal('connectModal');
 }
 
@@ -832,6 +1179,7 @@ function updateConnectFormLabels() {
     const isParentChild = document.querySelector('input[name="relType"]:checked').value === 'parent_child';
     document.getElementById('lblConnectA').innerText = isParentChild ? 'Parent (Progenitor)' : 'Person A';
     document.getElementById('lblConnectB').innerText = isParentChild ? 'Child (Descendant)' : 'Person B';
+    validateConnectSelection();
 }
 
 async function handleConnectSubmit(e) {
@@ -1016,44 +1364,61 @@ function renderHeroPreview() {
 
         const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         if (e.type === 'spouse') {
-            path.setAttribute('d', `M ${n1.x + 35} ${n1.y + 15} L ${n2.x - 35} ${n2.y + 15}`);
-            path.setAttribute('stroke', '#f59e0b');
-            path.setAttribute('stroke-dasharray', '4, 4');
+            path.setAttribute('d', `M ${n1.x + 42} ${n1.y} L ${n2.x - 42} ${n2.y}`);
+            path.setAttribute('stroke', '#c2841b');
+            path.setAttribute('stroke-dasharray', '5, 4');
             path.setAttribute('stroke-width', '2');
         } else {
-            path.setAttribute('d', `M ${n1.x} ${n1.y + 20} C ${n1.x} ${n1.y + 60}, ${n2.x} ${n2.y - 60}, ${n2.x} ${n2.y - 20}`);
-            path.setAttribute('stroke', '#6366f1');
+            path.setAttribute('d', `M ${n1.x} ${n1.y + 18} C ${n1.x} ${n1.y + 54}, ${n2.x} ${n2.y - 54}, ${n2.x} ${n2.y - 18}`);
+            path.setAttribute('stroke', '#245580');
             path.setAttribute('stroke-width', '1.8');
             path.setAttribute('fill', 'none');
         }
         svg.appendChild(path);
     });
 
-    // Render preview nodes
+    // Render archival index-card preview nodes
     nodes.forEach(n => {
         const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
         g.setAttribute('transform', `translate(${n.x}, ${n.y})`);
         g.style.cursor = 'pointer';
 
-        const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-        circle.setAttribute('r', '22');
-        circle.setAttribute('fill', '#1e293b');
-        circle.setAttribute('stroke', '#6366f1');
-        circle.setAttribute('stroke-width', '2');
+        const shadow = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        shadow.setAttribute('x', '-40');
+        shadow.setAttribute('y', '-15');
+        shadow.setAttribute('width', '84');
+        shadow.setAttribute('height', '34');
+        shadow.setAttribute('rx', '4');
+        const isDark = document.documentElement.dataset.theme === 'dark';
+        shadow.setAttribute('fill', isDark ? '#070706' : '#171614');
+
+        const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        rect.setAttribute('x', '-42');
+        rect.setAttribute('y', '-17');
+        rect.setAttribute('width', '84');
+        rect.setAttribute('height', '34');
+        rect.setAttribute('rx', '4');
+        rect.setAttribute('fill', isDark ? '#1c1a17' : '#fdfbf7');
+        rect.setAttribute('stroke', isDark ? '#4c473f' : '#171614');
+        rect.setAttribute('stroke-width', '1.5');
 
         const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
         text.setAttribute('text-anchor', 'middle');
-        text.setAttribute('y', '5');
-        text.setAttribute('fill', '#ffffff');
+        text.setAttribute('y', '4');
+        text.setAttribute('fill', isDark ? '#eae4d8' : '#171614');
         text.setAttribute('font-size', '11');
         text.setAttribute('font-weight', '700');
+        text.setAttribute('font-family', 'Space Grotesk, sans-serif');
         text.textContent = n.name;
 
-        g.appendChild(circle);
+        g.appendChild(shadow);
+        g.appendChild(rect);
         g.appendChild(text);
+        g.addEventListener('mouseenter', () => rect.setAttribute('fill', isDark ? '#2d251b' : '#fbf2de'));
+        g.addEventListener('mouseleave', () => rect.setAttribute('fill', isDark ? '#1c1a17' : '#fdfbf7'));
         g.addEventListener('click', () => {
             switchTab('tree');
-            selectPerson(n.id);
+            selectPerson(n.id, { focus: true });
         });
         svg.appendChild(g);
     });

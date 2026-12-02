@@ -257,8 +257,18 @@ void test_algorithms_and_pathfinding(void) {
 
 void test_persistence(void) {
     printf("\n--- Test Suite 8: File Persistence (C File Handling) ---\n");
+#ifdef _WIN32
+    char test_p_file[512];
+    char test_r_file[512];
+    const char *tmp_dir = getenv("TEMP");
+    if (!tmp_dir || !tmp_dir[0]) tmp_dir = getenv("TMP");
+    if (!tmp_dir || !tmp_dir[0]) tmp_dir = ".";
+    snprintf(test_p_file, sizeof(test_p_file), "%s\\test_kingraph_people.dat", tmp_dir);
+    snprintf(test_r_file, sizeof(test_r_file), "%s\\test_kingraph_rel.dat", tmp_dir);
+#else
     const char *test_p_file = "/tmp/test_kingraph_people.dat";
     const char *test_r_file = "/tmp/test_kingraph_rel.dat";
+#endif
 
     FamilyGraph *g1 = graph_create();
     storage_load_sample_dataset(g1);

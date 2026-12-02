@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 
 /* Helper structure for BFS/DFS state tracking */
 typedef struct PathNode {

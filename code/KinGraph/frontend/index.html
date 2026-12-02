@@ -3,33 +3,34 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>KinGraph — Family Tree & Relationship Analysis System</title>
+    <title>KinGraph — Family Graph & Kinship Studio</title>
     <link rel="stylesheet" href="style.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 </head>
-<body class="dark-theme">
+<body class="archival-theme">
 
     <!-- Top Navigation Bar -->
     <header class="navbar">
         <div class="nav-container">
-            <div class="brand-logo" onclick="switchTab('home')">
-                <div class="logo-icon">
-                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
-                        <circle cx="12" cy="5" r="3"/>
-                        <circle cx="5" cy="19" r="3"/>
-                        <circle cx="19" cy="19" r="3"/>
-                        <path d="M12 8v4m0 0l-5 4m5-4l5 4"/>
+            <div class="brand-logo" onclick="switchTab('home')" role="button" tabindex="0">
+                <div class="logo-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+                        <circle cx="12" cy="5" r="2.5"/>
+                        <circle cx="5.5" cy="19" r="2.5"/>
+                        <circle cx="18.5" cy="19" r="2.5"/>
+                        <path d="M12 7.5v4.5m0 0l-6.5 4.5m6.5-4.5l6.5 4.5"/>
                     </svg>
                 </div>
                 <div class="brand-text">
                     <span class="brand-title">KinGraph</span>
-                    <span class="brand-badge">C Core DSA</span>
+                    <span class="brand-badge">Written in C</span>
                 </div>
             </div>
 
-            <nav class="nav-links">
+            <nav class="nav-links" id="mainNavLinks" aria-label="Primary Navigation">
+                <span class="nav-morph-pill" id="navMorphPill" aria-hidden="true"></span>
                 <button class="nav-btn active" data-tab="home" onclick="switchTab('home')">Overview</button>
                 <button class="nav-btn" data-tab="dashboard" onclick="switchTab('dashboard')">Dashboard</button>
                 <button class="nav-btn" data-tab="tree" onclick="switchTab('tree')">Tree Studio</button>
@@ -38,13 +39,19 @@
             </nav>
 
             <div class="nav-actions">
+                <button class="theme-toggle-btn" id="themeToggleBtn" onclick="toggleTheme()" title="Toggle Dark / Light Mode" aria-label="Toggle color theme">
+                    <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+                    <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+                </button>
                 <button class="btn btn-secondary btn-sm" onclick="openAddMemberModal()">
-                    <span class="btn-icon">+</span> Member
+                    <svg class="btn-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+                    <span>Member</span>
                 </button>
                 <button class="btn btn-primary btn-sm" onclick="openConnectModal()">
-                    <span class="btn-icon">⚡</span> Connect
+                    <svg class="btn-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                    <span>Connect</span>
                 </button>
-                <div class="server-status" id="serverStatusIndicator" title="C Backend Connected">
+                <div class="server-status" id="serverStatusIndicator" title="C Backend Connection">
                     <span class="status-dot"></span>
                     <span class="status-label">C Server: Online</span>
                 </div>
@@ -58,114 +65,125 @@
         <!-- ================= TAB 1: HOME / HERO ================= -->
         <section id="tab-home" class="tab-pane active">
             <div class="hero-section">
-                <div class="hero-badge">
+                <div class="hero-badge reveal-item" style="--delay: 0ms;">
                     <span class="pulse-icon"></span>
-                    <span>College DSA Capstone &bull; High-Performance C Engine</span>
+                    <span>Family Graph &middot; Built in C</span>
                 </div>
-                <h1 class="hero-title">
-                    Family Tree Modeling & Kinship Analysis<br>
-                    <span class="gradient-text">Engineered Purely in C</span>
+                <h1 class="hero-title reveal-item" style="--delay: 70ms;">
+                    Map your family,<br>
+                    <span class="serif-accent">not just a tree.</span>
                 </h1>
-                <p class="hero-subtitle">
-                    KinGraph replaces rigid hierarchical trees with directed graph theory.
-                    Powered by manual <strong>Adjacency Lists</strong>, <strong>Chained Hash Maps</strong>, 
-                    <strong>BFS Generations</strong>, <strong>Iterative DFS Ancestry</strong>, and <strong>Cycle Detection</strong>.
+                <p class="hero-subtitle reveal-item" style="--delay: 140ms;">
+                    Real families overlap, remarry, and branch across generations. KinGraph tracks parents,
+                    children, and partners on a graph—backed by hand-written <strong>Adjacency Lists</strong>,
+                    <strong>Hash Maps</strong>, <strong>BFS</strong>, and <strong>Iterative DFS</strong> in C.
                 </p>
-                <div class="hero-cta-group">
-                    <button class="btn btn-primary btn-lg" onclick="switchTab('tree')">
-                        Launch Interactive Tree
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+                <div class="hero-cta-group reveal-item" style="--delay: 210ms;">
+                    <button class="btn btn-primary btn-lg morph-btn" onclick="switchTab('tree')">
+                        <span>Open Tree Studio</span>
+                        <svg class="arrow-shift" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
                     </button>
                     <button class="btn btn-secondary btn-lg" onclick="switchTab('explorer')">
-                        Analyze Relationships
+                        <span>Trace a Relationship</span>
                     </button>
                     <button class="btn btn-ghost btn-lg" onclick="switchTab('dsa')">
-                        View DSA Proofs &rarr;
+                        <span>Read DSA Proofs &rarr;</span>
                     </button>
                 </div>
 
                 <!-- Interactive Hero Graph Preview Card -->
-                <div class="hero-preview-card">
+                <div class="hero-preview-card reveal-item" style="--delay: 280ms;">
                     <div class="preview-header">
-                        <div class="preview-dots"><span></span><span></span><span></span></div>
-                        <span class="preview-title">Live C Graph Visualizer &bull; Active Topology</span>
-                        <span class="preview-status" id="heroNodeCount">15 Vertices &bull; 16 Edges</span>
+                        <div class="preview-stamp">
+                            <span class="stamp-box">FIG. 01</span>
+                            <span class="preview-title">Sample Family &middot; Click any card to inspect</span>
+                        </div>
+                        <span class="preview-status" id="heroNodeCount">15 Vertices &middot; 16 Edges</span>
                     </div>
                     <div class="preview-body" id="heroGraphPreview">
-                        <svg id="heroSvg" width="100%" height="240"></svg>
+                        <svg id="heroSvg" width="100%" height="250" viewBox="0 0 700 250" preserveAspectRatio="xMidYMid meet"></svg>
                     </div>
                 </div>
             </div>
 
             <!-- Why Graph-Based Section -->
             <div class="section-container">
-                <div class="section-header text-center">
-                    <span class="section-tag">Graph Theory vs. Naive Trees</span>
-                    <h2 class="section-title">Why Kinship Requires Directed Graphs</h2>
-                    <p class="section-desc">Traditional binary or n-ary trees break when confronted with real-world genealogy.</p>
+                <div class="section-header">
+                    <span class="section-tag">01 / Why a Graph</span>
+                    <h2 class="section-title">Why a plain tree isn’t enough</h2>
+                    <p class="section-desc">Simple trees fall apart as soon as two parents share a child or partners link across branches.</p>
                 </div>
 
                 <div class="grid grid-3">
-                    <div class="feature-card">
-                        <div class="card-icon indigo">
-                            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+                    <div class="feature-card morph-card">
+                        <div class="card-top-row">
+                            <div class="card-icon cobalt">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+                            </div>
+                            <span class="card-index">01</span>
                         </div>
-                        <h3>Dual-Parent Convergence</h3>
-                        <p>Every person has two biological parents. In strict trees, nodes can have only one parent. KinGraph models this accurately as a Directed Acyclic Graph (DAG) with convergent in-degree edges.</p>
+                        <h3>Two parents, one node</h3>
+                        <p>Everyone has two parents. A strict tree only lets a node point to one—so KinGraph connects each person to both parents without duplicating records.</p>
                     </div>
 
-                    <div class="feature-card">
-                        <div class="card-icon amber">
-                            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M16 12l-4-4-4 4M12 16V8"/></svg>
+                    <div class="feature-card morph-card">
+                        <div class="card-top-row">
+                            <div class="card-icon terracotta">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M15 12l-3-3-3 3M12 15V9"/></svg>
+                            </div>
+                            <span class="card-index">02</span>
                         </div>
-                        <h3>Cycle Detection & Paradox Prevention</h3>
-                        <p>Biological ancestry is strictly chronological. KinGraph uses iterative DFS cycle checks to mathematically prohibit paradoxical relationships where a descendant is declared an ancestor of their progenitor.</p>
+                        <h3>No impossible loops</h3>
+                        <p>You can’t be your own ancestor. Before adding a parent-child link, an iterative DFS check makes sure the link won’t create a cycle.</p>
                     </div>
 
-                    <div class="feature-card">
-                        <div class="card-icon emerald">
-                            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                    <div class="feature-card morph-card">
+                        <div class="card-top-row">
+                            <div class="card-icon sage">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                            </div>
+                            <span class="card-index">03</span>
                         </div>
-                        <h3>Orthogonal Spouse Modeling</h3>
-                        <p>Marriage is a bidirectional partnership, not an ancestral lineage. KinGraph decouples spouse adjacency lists from parent-child directed edges, ensuring clean generation alignment.</p>
+                        <h3>Partners sit beside, not above</h3>
+                        <p>Marriage isn’t a parent-child step. Keeping partner links in their own list keeps every generation lined up cleanly.</p>
                     </div>
                 </div>
             </div>
 
             <!-- DSA Highlights Grid -->
-            <div class="section-container dark-surface">
-                <div class="section-header text-center">
-                    <span class="section-tag">Core Data Structures</span>
-                    <h2 class="section-title">Manual C Implementations</h2>
-                    <p class="section-desc">Zero standard template libraries, zero external frameworks. Built from scratch with pointers and dynamic memory.</p>
+            <div class="section-container archival-band">
+                <div class="section-header">
+                    <span class="section-tag">02 / Under the Hood</span>
+                    <h2 class="section-title">Hand-built in C</h2>
+                    <p class="section-desc">No external frameworks or STL containers—just structs, pointers, and clean manual memory.</p>
                 </div>
 
                 <div class="grid grid-4">
-                    <div class="dsa-mini-card">
+                    <div class="dsa-mini-card morph-card">
                         <div class="dsa-code">struct GraphVertex</div>
                         <h4>Adjacency List Graph</h4>
-                        <p>Each person stored once. Linked list of incoming (parent) and outgoing (child) edges.</p>
+                        <p>Each person is allocated once, with separate linked lists for parents, children, and spouses.</p>
                         <span class="complexity-badge">O(V + E) Space</span>
                     </div>
 
-                    <div class="dsa-mini-card">
+                    <div class="dsa-mini-card morph-card">
                         <div class="dsa-code">struct HashMap</div>
                         <h4>Chained Hash Table</h4>
-                        <p>DJB2 hashing algorithm with linked list collision resolution for instant ID lookups.</p>
+                        <p>DJB2 string hashing with linked-list collision chaining for constant-time ID lookups.</p>
                         <span class="complexity-badge">O(1) Avg Lookup</span>
                     </div>
 
-                    <div class="dsa-mini-card">
+                    <div class="dsa-mini-card morph-card">
                         <div class="dsa-code">struct Queue</div>
                         <h4>FIFO Queue (BFS)</h4>
-                        <p>Dynamic linked list queue powering generation classification and shortest kinship paths.</p>
+                        <p>Dynamic pointer queue driving generation leveling and shortest-path kinship discovery.</p>
                         <span class="complexity-badge">O(1) Enqueue / Deq</span>
                     </div>
 
-                    <div class="dsa-mini-card">
+                    <div class="dsa-mini-card morph-card">
                         <div class="dsa-code">struct Stack</div>
                         <h4>LIFO Stack (DFS)</h4>
-                        <p>Dynamic linked list stack driving iterative ancestry tracing and cycle detection.</p>
+                        <p>Iterative stack for deep ancestry tracing and cycle checks without call-stack overflow.</p>
                         <span class="complexity-badge">O(1) Push / Pop</span>
                     </div>
                 </div>
@@ -175,56 +193,68 @@
         <!-- ================= TAB 2: DASHBOARD ================= -->
         <section id="tab-dashboard" class="tab-pane">
             <div class="dashboard-container">
-                <!-- Header with Quick Action Bar -->
                 <div class="dashboard-header">
                     <div>
-                        <h2 class="dash-title">Family Tree Dashboard</h2>
-                        <p class="dash-subtitle">Overview of vertices, edges, generation levels, and memory distribution.</p>
+                        <span class="section-tag">Ledger &amp; Memory</span>
+                        <h2 class="dash-title">Family Ledger Dashboard</h2>
+                        <p class="dash-subtitle">Live counts of vertices, generational depth, hash-table load, and on-disk records.</p>
                     </div>
                     <div class="dash-controls">
                         <button class="btn btn-secondary btn-sm" onclick="saveToDisk()">
-                            <span>💾</span> Save to Disk
+                            <svg class="btn-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+                            <span>Save to Disk</span>
                         </button>
                         <button class="btn btn-secondary btn-sm" onclick="loadFromDisk()">
-                            <span>📂</span> Reload Files
+                            <svg class="btn-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                            <span>Reload Files</span>
                         </button>
                         <button class="btn btn-secondary btn-sm" onclick="resetToSample()">
-                            <span>🔄</span> Reset Sample
+                            <svg class="btn-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                            <span>Reset Sample</span>
                         </button>
                         <button class="btn btn-primary btn-sm" onclick="openAddMemberModal()">
-                            <span>+</span> Add Member
+                            <svg class="btn-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+                            <span>Add Member</span>
                         </button>
                     </div>
                 </div>
 
                 <!-- Stats Counters -->
                 <div class="grid grid-4 stats-grid">
-                    <div class="stat-card">
-                        <div class="stat-icon purple">👥</div>
+                    <div class="stat-card morph-card">
+                        <div class="stat-icon cobalt">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                        </div>
                         <div class="stat-data">
                             <span class="stat-value" id="statMembers">--</span>
-                            <span class="stat-label">Total Family Members</span>
+                            <span class="stat-label">Family Members</span>
                         </div>
                     </div>
-                    <div class="stat-card">
-                        <div class="stat-icon blue">🌳</div>
+                    <div class="stat-card morph-card">
+                        <div class="stat-icon sage">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>
+                        </div>
                         <div class="stat-data">
                             <span class="stat-value" id="statGenerations">--</span>
-                            <span class="stat-label">Recorded Generations</span>
+                            <span class="stat-label">Generations</span>
                         </div>
                     </div>
-                    <div class="stat-card">
-                        <div class="stat-icon amber">🔗</div>
+                    <div class="stat-card morph-card">
+                        <div class="stat-icon ochre">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.5 8.5L15.5 15.5"/></svg>
+                        </div>
                         <div class="stat-data">
                             <span class="stat-value" id="statEdges">--</span>
                             <span class="stat-label">Parent-Child Edges</span>
                         </div>
                     </div>
-                    <div class="stat-card">
-                        <div class="stat-icon rose">💍</div>
+                    <div class="stat-card morph-card">
+                        <div class="stat-icon terracotta">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="12" r="5"/><circle cx="15" cy="12" r="5"/></svg>
+                        </div>
                         <div class="stat-data">
                             <span class="stat-value" id="statSpouses">--</span>
-                            <span class="stat-label">Spouse Unions</span>
+                            <span class="stat-label">Partner Unions</span>
                         </div>
                     </div>
                 </div>
@@ -235,7 +265,7 @@
                         <div class="flex-between">
                             <div>
                                 <h3 class="card-title">C Hash Table Telemetry</h3>
-                                <p class="card-desc">Real-time performance and collision monitoring of the custom hash table.</p>
+                                <p class="card-desc">Live bucket occupancy and collision metrics from the DJB2 chained map.</p>
                             </div>
                             <span class="badge badge-success">Separate Chaining Active</span>
                         </div>
@@ -251,7 +281,7 @@
                                 <span class="tel-val" id="telSize">--</span>
                             </div>
                             <div class="tel-item">
-                                <span class="tel-label">Collisions Encountered</span>
+                                <span class="tel-label">Collisions</span>
                                 <span class="tel-val" id="telCollisions">--</span>
                             </div>
                             <div class="tel-item">
@@ -271,10 +301,10 @@
                     <div class="card-header flex-between">
                         <div>
                             <h3 class="card-title">Family Member Roster</h3>
-                            <p class="card-desc">Search, inspect, edit, or remove members from the graph.</p>
+                            <p class="card-desc">Search, inspect, edit, or remove records stored in the graph.</p>
                         </div>
                         <div class="search-input-wrapper">
-                            <input type="text" id="rosterSearch" placeholder="Search by name or ID..." oninput="filterRoster()">
+                            <input type="text" id="rosterSearch" placeholder="Filter by name or ID..." oninput="filterRoster()">
                         </div>
                     </div>
                     <div class="table-responsive">
@@ -284,8 +314,8 @@
                                     <th>ID</th>
                                     <th>Name</th>
                                     <th>Gender</th>
-                                    <th>Birth & Death</th>
-                                    <th>Gen Level</th>
+                                    <th>Lifespan</th>
+                                    <th>Gen</th>
                                     <th>Status</th>
                                     <th>Actions</th>
                                 </tr>
@@ -315,17 +345,23 @@
                         <div class="toolbar-divider"></div>
                         <div class="toolbar-group">
                             <button class="tool-btn highlight-btn" id="btnHlAncestors" onclick="toggleHighlightAncestors()" disabled>
-                                <span>▲</span> Ancestors
+                                <span>&uarr;</span> Ancestors
                             </button>
                             <button class="tool-btn highlight-btn" id="btnHlDescendants" onclick="toggleHighlightDescendants()" disabled>
-                                <span>▼</span> Descendants
+                                <span>&darr;</span> Descendants
                             </button>
                             <button class="tool-btn" onclick="clearTreeSelection()" title="Clear Selection">
-                                Clear Highlight
+                                Clear
                             </button>
                         </div>
                         <div class="toolbar-divider"></div>
                         <div class="toolbar-group">
+                            <button class="tool-btn" id="btnExportSvg" onclick="exportTreeSvg()" title="Download Tree as Standalone SVG">
+                                Export SVG
+                            </button>
+                        </div>
+                        <div class="toolbar-divider"></div>
+                        <div class="toolbar-group legend-group">
                             <span class="legend-item"><span class="legend-color cyan"></span> Selected</span>
                             <span class="legend-item"><span class="legend-color emerald"></span> Ancestors</span>
                             <span class="legend-item"><span class="legend-color amber"></span> Descendants</span>
@@ -338,13 +374,13 @@
                         <svg id="familyTreeSvg" width="100%" height="100%">
                             <defs>
                                 <marker id="arrowhead" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-                                    <polygon points="0 0, 8 3, 0 6" fill="#6366f1"/>
+                                    <polygon points="0 0, 8 3, 0 6" fill="#5c5852"/>
                                 </marker>
                                 <marker id="arrowhead-ancestor" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-                                    <polygon points="0 0, 8 3, 0 6" fill="#10b981"/>
+                                    <polygon points="0 0, 8 3, 0 6" fill="#245580"/>
                                 </marker>
                                 <marker id="arrowhead-descendant" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-                                    <polygon points="0 0, 8 3, 0 6" fill="#f59e0b"/>
+                                    <polygon points="0 0, 8 3, 0 6" fill="#c84b31"/>
                                 </marker>
                             </defs>
                             <g id="treeGroup"></g>
@@ -352,16 +388,18 @@
                     </div>
 
                     <div class="canvas-hint">
-                        <span>💡 Tip: Click and drag canvas to pan &bull; Scroll to zoom &bull; Click any member node to inspect</span>
+                        <span>Drag canvas to pan &middot; Scroll to zoom &middot; Click any index card to inspect</span>
                     </div>
                 </div>
 
                 <!-- Inspector Side Panel -->
                 <aside class="tree-inspector-panel" id="treeInspector">
                     <div class="inspector-empty" id="inspectorEmpty">
-                        <div class="empty-icon">👆</div>
-                        <h3>No Member Selected</h3>
-                        <p>Select any person card in the tree to inspect their generation, parent links, children, and trigger DFS/BFS operations.</p>
+                        <div class="empty-icon">
+                            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="7" y1="9" x2="17" y2="9"/><line x1="7" y1="13" x2="13" y2="13"/></svg>
+                        </div>
+                        <h3>Select a Member</h3>
+                        <p>Click any person card on the canvas to view their generation rank, family links, and run DFS or BFS traversals.</p>
                     </div>
 
                     <div class="inspector-content" id="inspectorContent" style="display:none;">
@@ -409,13 +447,13 @@
                         <!-- Quick Actions -->
                         <div class="insp-actions">
                             <button class="btn btn-emerald btn-sm w-full" onclick="inspectAncestorsDFS()">
-                                <span>▲</span> Trace Ancestors (Iterative DFS)
+                                <span>&uarr;</span> Trace Ancestors (Iterative DFS)
                             </button>
                             <button class="btn btn-amber btn-sm w-full" onclick="inspectDescendantsBFS()">
-                                <span>▼</span> Trace Descendants (Queue BFS)
+                                <span>&darr;</span> Trace Descendants (Queue BFS)
                             </button>
                             <button class="btn btn-secondary btn-sm w-full" onclick="exploreWithSelected()">
-                                <span>🔍</span> Explore Kinship From Here
+                                <span>&rarr;</span> Explore Kinship From Here
                             </button>
                             <div class="flex-row gap-2 mt-2">
                                 <button class="btn btn-ghost btn-sm flex-1" onclick="openEditSelectedModal()">Edit</button>
@@ -430,10 +468,10 @@
         <!-- ================= TAB 4: RELATIONSHIP EXPLORER ================= -->
         <section id="tab-explorer" class="tab-pane">
             <div class="section-container">
-                <div class="section-header text-center">
-                    <span class="section-tag">Graph Path & Kinship Classifier</span>
-                    <h2 class="section-title">Analyze Relationship Between Two People</h2>
-                    <p class="section-desc">KinGraph uses BFS shortest-path exploration and Lowest Common Ancestor (LCA) intersection in C.</p>
+                <div class="section-header">
+                    <span class="section-tag">Relationship Finder</span>
+                    <h2 class="section-title">How are two people related?</h2>
+                    <p class="section-desc">Pick any two members to compute the shortest unweighted BFS path and their shared ancestors (LCA).</p>
                 </div>
 
                 <!-- Selection Card -->
@@ -447,9 +485,9 @@
                                 </select>
                             </div>
 
-                            <div class="rel-swap-btn" onclick="swapExplorerPeople()" title="Swap People">
-                                ⇄
-                            </div>
+                            <button type="button" class="rel-swap-btn" onclick="swapExplorerPeople()" title="Swap People" aria-label="Swap People">
+                                &#8644;
+                            </button>
 
                             <div class="person-select-box">
                                 <label for="selectPersonB">Person B (Target)</label>
@@ -459,8 +497,8 @@
                             </div>
 
                             <div class="person-select-action">
-                                <button class="btn btn-primary btn-lg" onclick="analyzeRelationship()">
-                                    <span>⚡</span> Analyze Kinship
+                                <button class="btn btn-primary btn-lg morph-btn" onclick="analyzeRelationship()">
+                                    <span>Analyze Kinship</span>
                                 </button>
                             </div>
                         </div>
@@ -480,17 +518,13 @@
                         <!-- Connecting Path Visualization -->
                         <div class="analysis-section">
                             <h4 class="analysis-subheading">Connecting Graph Path (Shortest Unweighted BFS)</h4>
-                            <div class="path-timeline" id="resPathTimeline">
-                                <!-- Steps populated dynamically -->
-                            </div>
+                            <div class="path-timeline" id="resPathTimeline"></div>
                         </div>
 
                         <!-- Common Ancestors Section -->
                         <div class="analysis-section">
                             <h4 class="analysis-subheading">Common Ancestors (LCA Intersection)</h4>
-                            <div class="grid grid-3" id="resCommonAncestorsGrid">
-                                <!-- LCA cards populated dynamically -->
-                            </div>
+                            <div class="grid grid-3" id="resCommonAncestorsGrid"></div>
                         </div>
                     </div>
                 </div>
@@ -500,10 +534,10 @@
         <!-- ================= TAB 5: DSA ARCHITECTURE & LIVE LAB ================= -->
         <section id="tab-dsa" class="tab-pane">
             <div class="section-container">
-                <div class="section-header text-center">
-                    <span class="section-tag">Academic DSA Documentation</span>
-                    <h2 class="section-title">Data Structures & Algorithm Proofs</h2>
-                    <p class="section-desc">Detailed verification of the C algorithms powering KinGraph.</p>
+                <div class="section-header">
+                    <span class="section-tag">How It Works</span>
+                    <h2 class="section-title">Data structures &amp; live traversal trace</h2>
+                    <p class="section-desc">Every click in Tree Studio emits real Stack and Queue operations from the C backend.</p>
                 </div>
 
                 <!-- Live Trace Console -->
@@ -511,77 +545,73 @@
                     <div class="card-header flex-between">
                         <div>
                             <h3 class="card-title">Live C Traversal Trace Inspector</h3>
-                            <p class="card-desc">Real-time Stack and Queue execution trace recorded during latest backend operation.</p>
+                            <p class="card-desc">Step-by-step Stack and Queue log from your latest ancestry or descendant query.</p>
                         </div>
                         <span class="badge badge-info" id="traceAlgoName">No Traversal Executed Yet</span>
                     </div>
                     <div class="card-body">
                         <div class="console-box" id="dsaTraceLog">
-                            <div class="log-line text-muted">// Run an ancestor DFS or descendant BFS traversal to view step-by-step queue/stack logs...</div>
+                            <div class="log-line text-muted">// Run an ancestor DFS or descendant BFS traversal in Tree Studio to inspect the live trace...</div>
                         </div>
                     </div>
                 </div>
 
                 <!-- DSA Cards Grid -->
                 <div class="grid grid-2 mt-6">
-                    <!-- Graph Adjacency List -->
-                    <div class="card">
-                        <div class="card-header">
-                            <div class="card-icon indigo">G</div>
+                    <div class="card morph-card">
+                        <div class="card-header dsa-card-head">
+                            <div class="card-icon cobalt">G</div>
                             <h3 class="card-title">1. Graph with Adjacency Lists</h3>
                         </div>
                         <div class="card-body">
-                            <p><strong>Definition:</strong> <code>GraphVertex</code> represents vertices; directed <code>Edge</code> structs represent parent-to-child links. Spouses are tracked in a dedicated adjacency list.</p>
+                            <p><strong>Definition:</strong> <code>GraphVertex</code> models each person; directed <code>Edge</code> nodes link parents and children while spouses live in a dedicated list.</p>
                             <ul class="dsa-points">
-                                <li><strong>Single Instance:</strong> Each person is allocated exactly once in heap memory.</li>
-                                <li><strong>Bidirectional Reachability:</strong> Each vertex maintains outgoing <code>children</code> and incoming <code>parents</code> for $O(\text{deg})$ parent/child lookups.</li>
-                                <li><strong>Memory Complexity:</strong> $O(V + E)$ where $V = \text{people}, E = \text{relationships}$.</li>
+                                <li><strong>Single Instance:</strong> Each individual is allocated once on the heap.</li>
+                                <li><strong>Bidirectional Links:</strong> Outgoing <code>children</code> and incoming <code>parents</code> allow O(deg) lookup in either direction.</li>
+                                <li><strong>Space Complexity:</strong> O(V + E) across V people and E relationships.</li>
                             </ul>
                         </div>
                     </div>
 
-                    <!-- Hash Table Chaining -->
-                    <div class="card">
-                        <div class="card-header">
-                            <div class="card-icon emerald">H</div>
+                    <div class="card morph-card">
+                        <div class="card-header dsa-card-head">
+                            <div class="card-icon sage">H</div>
                             <h3 class="card-title">2. Hash Table with Separate Chaining</h3>
                         </div>
                         <div class="card-body">
-                            <p><strong>Definition:</strong> Fixed-size bucket array with linked list chaining to resolve collisions on string IDs (e.g. <code>P01</code>, <code>P02</code>).</p>
+                            <p><strong>Definition:</strong> Fixed-bucket array using linked-list chaining to resolve collisions on string keys like <code>P01</code> or <code>P08</code>.</p>
                             <ul class="dsa-points">
-                                <li><strong>Hash Function:</strong> <code>DJB2</code> algorithm: <code>hash = ((hash &lt;&lt; 5) + hash) + c</code>.</li>
-                                <li><strong>Time Complexity:</strong> $O(1)$ average case for lookup, insertion, and deletion.</li>
-                                <li><strong>Consistency:</strong> When a vertex is removed, it is cleanly extracted from the collision chain.</li>
+                                <li><strong>Hash Function:</strong> <code>DJB2</code>: <code>hash = ((hash &lt;&lt; 5) + hash) + c</code>.</li>
+                                <li><strong>Time Complexity:</strong> O(1) average lookup, insert, and delete.</li>
+                                <li><strong>Clean Unlinking:</strong> Deleting a vertex unlinks it cleanly from its bucket chain.</li>
                             </ul>
                         </div>
                     </div>
 
-                    <!-- FIFO Queue & BFS -->
-                    <div class="card">
-                        <div class="card-header">
-                            <div class="card-icon blue">Q</div>
-                            <h3 class="card-title">3. Dynamic FIFO Queue & BFS</h3>
+                    <div class="card morph-card">
+                        <div class="card-header dsa-card-head">
+                            <div class="card-icon ochre">Q</div>
+                            <h3 class="card-title">3. Dynamic FIFO Queue &amp; BFS</h3>
                         </div>
                         <div class="card-body">
-                            <p><strong>Definition:</strong> Pointer-based FIFO queue with $O(1)$ enqueue and dequeue operations.</p>
+                            <p><strong>Definition:</strong> Pointer-backed FIFO queue supporting O(1) enqueue and dequeue operations.</p>
                             <ul class="dsa-points">
-                                <li><strong>Generation Leveling:</strong> Roots are identified ($\text{in\_degree} = 0$), enqueued at level 1, and children assigned $\text{gen} + 1$ level by level.</li>
-                                <li><strong>Shortest Path:</strong> Finds the minimum unweighted degree of separation between any two individuals in $O(V + E)$.</li>
+                                <li><strong>Generation Leveling:</strong> Roots (in-degree = 0) start at level 1 and propagate gen + 1 down to descendants.</li>
+                                <li><strong>Shortest Path:</strong> Computes minimum unweighted degrees of separation in O(V + E).</li>
                             </ul>
                         </div>
                     </div>
 
-                    <!-- LIFO Stack & DFS -->
-                    <div class="card">
-                        <div class="card-header">
-                            <div class="card-icon amber">S</div>
-                            <h3 class="card-title">4. Dynamic LIFO Stack & Iterative DFS</h3>
+                    <div class="card morph-card">
+                        <div class="card-header dsa-card-head">
+                            <div class="card-icon terracotta">S</div>
+                            <h3 class="card-title">4. Dynamic LIFO Stack &amp; Iterative DFS</h3>
                         </div>
                         <div class="card-body">
-                            <p><strong>Definition:</strong> Pointer-based LIFO stack with $O(1)$ push and pop operations.</p>
+                            <p><strong>Definition:</strong> Pointer-backed LIFO stack with O(1) push and pop operations.</p>
                             <ul class="dsa-points">
-                                <li><strong>Iterative Ancestry:</strong> Climbs parent pointers without risking recursion call-stack overflow on deep lineages.</li>
-                                <li><strong>Cycle Detection:</strong> Verifies that a target child cannot reach the candidate parent before creating a directed edge.</li>
+                                <li><strong>Iterative Ancestry:</strong> Climbs parent edges without risking call-stack overflow on deep lineages.</li>
+                                <li><strong>Cycle Detection:</strong> Verifies a child cannot reach a candidate parent before adding a directed edge.</li>
                             </ul>
                         </div>
                     </div>
@@ -598,7 +628,7 @@
         <div class="modal-card">
             <div class="modal-header">
                 <h3>Add Family Member</h3>
-                <button class="modal-close" onclick="closeModal('addMemberModal')">&times;</button>
+                <button class="modal-close" onclick="closeModal('addMemberModal')" aria-label="Close modal">&times;</button>
             </div>
             <form id="addMemberForm" onsubmit="handleAddMemberSubmit(event)">
                 <div class="form-row">
@@ -664,8 +694,8 @@
     <div class="modal-overlay" id="connectModal">
         <div class="modal-card">
             <div class="modal-header">
-                <h3>Connect Family Relationship</h3>
-                <button class="modal-close" onclick="closeModal('connectModal')">&times;</button>
+                <h3>Connect Relationship</h3>
+                <button class="modal-close" onclick="closeModal('connectModal')" aria-label="Close modal">&times;</button>
             </div>
             <form id="connectForm" onsubmit="handleConnectSubmit(event)">
                 <div class="form-group">
@@ -708,7 +738,7 @@
         <div class="modal-card">
             <div class="modal-header">
                 <h3>Edit Family Member</h3>
-                <button class="modal-close" onclick="closeModal('editMemberModal')">&times;</button>
+                <button class="modal-close" onclick="closeModal('editMemberModal')" aria-label="Close modal">&times;</button>
             </div>
             <form id="editMemberForm" onsubmit="handleEditMemberSubmit(event)">
                 <input type="hidden" id="editId">

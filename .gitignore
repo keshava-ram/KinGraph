@@ -1,0 +1,6 @@
+*.o
+*.exe
+*.zip
+code/KinGraph/kingraph_server
+code/KinGraph/kingraph_test
+/tmp/

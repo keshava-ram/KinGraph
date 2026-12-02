@@ -6,33 +6,61 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
+#include <strings.h>
+#include <sys/types.h>
 #include <pthread.h>
 #include <signal.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+typedef SOCKET kg_socket_t;
+#define KG_INVALID_SOCKET INVALID_SOCKET
+#define kg_sock_close(s) closesocket(s)
+#define kg_sock_read(s, buf, len) recv((s), (buf), (int)(len), 0)
+#define kg_sock_write(s, buf, len) send((s), (const char*)(buf), (int)(len), 0)
+#else
+#include <unistd.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+typedef int kg_socket_t;
+#define KG_INVALID_SOCKET (-1)
+#define kg_sock_close(s) close(s)
+#define kg_sock_read(s, buf, len) read((s), (buf), (len))
+#define kg_sock_write(s, buf, len) write((s), (buf), (len))
+#endif
+
 static volatile bool server_running = true;
-static int server_socket_fd = -1;
+static kg_socket_t server_socket_fd = KG_INVALID_SOCKET;
 static pthread_mutex_t graph_lock = PTHREAD_MUTEX_INITIALIZER;
 
 typedef struct ClientThreadArgs {
-    int client_fd;
+    kg_socket_t client_fd;
     ServerConfig *config;
 } ClientThreadArgs;
 
 void server_stop(void) {
     server_running = false;
-    if (server_socket_fd >= 0) {
-        close(server_socket_fd);
-        server_socket_fd = -1;
+    if (server_socket_fd != KG_INVALID_SOCKET) {
+        kg_sock_close(server_socket_fd);
+        server_socket_fd = KG_INVALID_SOCKET;
     }
 }
 
-static void send_response(int fd, int status_code, const char *status_text, 
+static void send_all(kg_socket_t fd, const char *data, size_t len) {
+    size_t sent_total = 0;
+    while (sent_total < len) {
+        ssize_t n = kg_sock_write(fd, data + sent_total, len - sent_total);
+        if (n <= 0) break;
+        sent_total += (size_t)n;
+    }
+}
+
+static void send_response(kg_socket_t fd, int status_code, const char *status_text, 
                           const char *content_type, const char *body, size_t body_len) {
     char header_buf[1024];
     int header_len = snprintf(header_buf, sizeof(header_buf),
@@ -46,13 +74,15 @@ static void send_response(int fd, int status_code, const char *status_text,
         "\r\n",
         status_code, status_text, content_type, body_len);
 
-    write(fd, header_buf, header_len);
+    if (header_len > 0) {
+        send_all(fd, header_buf, (size_t)header_len);
+    }
     if (body && body_len > 0) {
-        write(fd, body, body_len);
+        send_all(fd, body, body_len);
     }
 }
 
-static void send_json(int fd, int status_code, cJSON *json_obj) {
+static void send_json(kg_socket_t fd, int status_code, cJSON *json_obj) {
     if (!json_obj) {
         const char *err = "{\"error\":\"Internal JSON Error\"}";
         send_response(fd, 500, "Internal Server Error", "application/json", err, strlen(err));
@@ -69,14 +99,14 @@ static void send_json(int fd, int status_code, cJSON *json_obj) {
     cJSON_Delete(json_obj);
 }
 
-static void send_json_error(int fd, int status_code, const char *msg) {
+static void send_json_error(kg_socket_t fd, int status_code, const char *msg) {
     cJSON *err = cJSON_CreateObject();
     cJSON_AddBoolToObject(err, "success", false);
     cJSON_AddStringToObject(err, "error", msg ? msg : "Unknown error");
     send_json(fd, status_code, err);
 }
 
-static void send_json_success(int fd, const char *msg, cJSON *extra_data) {
+static void send_json_success(kg_socket_t fd, const char *msg, cJSON *extra_data) {
     cJSON *res = extra_data ? extra_data : cJSON_CreateObject();
     cJSON_AddBoolToObject(res, "success", true);
     if (msg) cJSON_AddStringToObject(res, "message", msg);
@@ -125,7 +155,7 @@ static const char* get_mime_type(const char *path) {
     return "text/plain; charset=utf-8";
 }
 
-static void serve_static_file(int fd, const char *web_root, const char *url_path) {
+static void serve_static_file(kg_socket_t fd, const char *web_root, const char *url_path) {
     char filepath[1024];
 
     if (strcmp(url_path, "/") == 0 || strlen(url_path) == 0) {
@@ -150,8 +180,15 @@ static void serve_static_file(int fd, const char *web_root, const char *url_path
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
     fseek(f, 0, SEEK_SET);
+    if (size < 0) {
+        fclose(f);
+        const char *err = "Failed to read file";
+        send_response(fd, 500, "Internal Server Error", "text/plain", err, strlen(err));
+        return;
+    }
 
-    char *buf = (char*)malloc(size);
+    size_t alloc_size = size > 0 ? (size_t)size : 1;
+    char *buf = (char*)malloc(alloc_size);
     if (!buf) {
         fclose(f);
         const char *oom = "Out of memory";
@@ -159,21 +196,58 @@ static void serve_static_file(int fd, const char *web_root, const char *url_path
         return;
     }
 
-    size_t read_bytes = fread(buf, 1, size, f);
+    size_t read_bytes = size > 0 ? fread(buf, 1, (size_t)size, f) : 0;
     fclose(f);
 
     send_response(fd, 200, "OK", get_mime_type(filepath), buf, read_bytes);
     free(buf);
 }
 
-static void handle_client_request(int client_fd, ServerConfig *config) {
+static ssize_t read_http_request(kg_socket_t fd, char *buf, size_t cap) {
+    size_t total = 0;
+    size_t expected_total = 0;
+    bool headers_done = false;
+
+    while (total < cap - 1) {
+        ssize_t n = kg_sock_read(fd, buf + total, cap - 1 - total);
+        if (n <= 0) break;
+        total += (size_t)n;
+        buf[total] = '\0';
+
+        if (!headers_done) {
+            char *hdr_end = strstr(buf, "\r\n\r\n");
+            if (hdr_end) {
+                headers_done = true;
+                size_t hdr_len = (size_t)(hdr_end - buf) + 4;
+                long content_len = 0;
+                for (const char *p = buf; p < hdr_end; ) {
+                    if (strncasecmp(p, "Content-Length:", 15) == 0) {
+                        content_len = strtol(p + 15, NULL, 10);
+                        if (content_len < 0) content_len = 0;
+                        break;
+                    }
+                    const char *nl = strchr(p, '\n');
+                    if (!nl || nl >= hdr_end) break;
+                    p = nl + 1;
+                }
+                expected_total = hdr_len + (size_t)content_len;
+            }
+        }
+
+        if (headers_done && total >= expected_total) {
+            break;
+        }
+    }
+    return (ssize_t)total;
+}
+
+static void handle_client_request(kg_socket_t client_fd, ServerConfig *config) {
     char req_buf[8192];
-    ssize_t bytes_read = read(client_fd, req_buf, sizeof(req_buf) - 1);
+    ssize_t bytes_read = read_http_request(client_fd, req_buf, sizeof(req_buf));
     if (bytes_read <= 0) {
-        close(client_fd);
+        kg_sock_close(client_fd);
         return;
     }
-    req_buf[bytes_read] = '\0';
 
     // Parse HTTP line: METHOD PATH HTTP/1.x
     char method[16] = {0};
@@ -183,7 +257,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
     // Handle CORS preflight
     if (strcasecmp(method, "OPTIONS") == 0) {
         send_response(client_fd, 204, "No Content", "text/plain", "", 0);
-        close(client_fd);
+        kg_sock_close(client_fd);
         return;
     }
 
@@ -243,7 +317,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
 
             pthread_mutex_unlock(&graph_lock);
             send_json(client_fd, 200, res);
-            close(client_fd);
+            kg_sock_close(client_fd);
             return;
         }
 
@@ -255,7 +329,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             cJSON_AddBoolToObject(tree_json, "success", true);
             pthread_mutex_unlock(&graph_lock);
             send_json(client_fd, 200, tree_json);
-            close(client_fd);
+            kg_sock_close(client_fd);
             return;
         }
 
@@ -266,7 +340,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             cJSON_AddBoolToObject(gen_json, "success", true);
             pthread_mutex_unlock(&graph_lock);
             send_json(client_fd, 200, gen_json);
-            close(client_fd);
+            kg_sock_close(client_fd);
             return;
         }
 
@@ -275,7 +349,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             char id[MAX_ID_LEN] = {0};
             if (!get_query_param(query, "id", id, sizeof(id))) {
                 send_json_error(client_fd, 400, "Missing required query parameter 'id'.");
-                close(client_fd);
+                kg_sock_close(client_fd);
                 return;
             }
 
@@ -284,7 +358,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             if (!v || !v->person) {
                 pthread_mutex_unlock(&graph_lock);
                 send_json_error(client_fd, 404, "Person not found.");
-                close(client_fd);
+                kg_sock_close(client_fd);
                 return;
             }
 
@@ -328,7 +402,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
 
             pthread_mutex_unlock(&graph_lock);
             send_json(client_fd, 200, res);
-            close(client_fd);
+            kg_sock_close(client_fd);
             return;
         }
 
@@ -337,7 +411,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             cJSON *body_json = cJSON_Parse(body_ptr);
             if (!body_json) {
                 send_json_error(client_fd, 400, "Invalid JSON payload in request body.");
-                close(client_fd);
+                kg_sock_close(client_fd);
                 return;
             }
 
@@ -345,7 +419,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             if (!p) {
                 cJSON_Delete(body_json);
                 send_json_error(client_fd, 400, "Missing required fields (id and name).");
-                close(client_fd);
+                kg_sock_close(client_fd);
                 return;
             }
 
@@ -354,7 +428,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
                 person_free(p);
                 cJSON_Delete(body_json);
                 send_json_error(client_fd, 400, err_buf);
-                close(client_fd);
+                kg_sock_close(client_fd);
                 return;
             }
 
@@ -365,7 +439,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
                 pthread_mutex_unlock(&graph_lock);
                 cJSON_Delete(body_json);
                 send_json_error(client_fd, 400, err_buf);
-                close(client_fd);
+                kg_sock_close(client_fd);
                 return;
             }
 
@@ -388,7 +462,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             cJSON *res = cJSON_CreateObject();
             cJSON_AddItemToObject(res, "person", resp_person);
             send_json_success(client_fd, "Person added successfully to graph.", res);
-            close(client_fd);
+            kg_sock_close(client_fd);
             return;
         }
 
@@ -397,7 +471,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             cJSON *body_json = cJSON_Parse(body_ptr);
             if (!body_json) {
                 send_json_error(client_fd, 400, "Invalid JSON payload in request body.");
-                close(client_fd);
+                kg_sock_close(client_fd);
                 return;
             }
 
@@ -406,7 +480,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
 
             if (!p) {
                 send_json_error(client_fd, 400, "Invalid person data.");
-                close(client_fd);
+                kg_sock_close(client_fd);
                 return;
             }
 
@@ -421,7 +495,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             } else {
                 send_json_error(client_fd, 404, err_buf);
             }
-            close(client_fd);
+            kg_sock_close(client_fd);
             return;
         }
 
@@ -430,7 +504,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             char id[MAX_ID_LEN] = {0};
             if (!get_query_param(query, "id", id, sizeof(id))) {
                 send_json_error(client_fd, 400, "Missing required query parameter 'id'.");
-                close(client_fd);
+                kg_sock_close(client_fd);
                 return;
             }
 
@@ -447,7 +521,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             } else {
                 send_json_error(client_fd, 404, err_buf);
             }
-            close(client_fd);
+            kg_sock_close(client_fd);
             return;
         }
 
@@ -456,7 +530,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             cJSON *body_json = cJSON_Parse(body_ptr);
             if (!body_json) {
                 send_json_error(client_fd, 400, "Invalid JSON payload.");
-                close(client_fd);
+                kg_sock_close(client_fd);
                 return;
             }
 
@@ -474,7 +548,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
                     pthread_mutex_unlock(&graph_lock);
                     cJSON_Delete(body_json);
                     send_json_error(client_fd, 400, "Missing parent_id or child_id.");
-                    close(client_fd);
+                    kg_sock_close(client_fd);
                     return;
                 }
                 ok = graph_add_parent_child(graph, j_p->valuestring, j_c->valuestring, err_buf, sizeof(err_buf));
@@ -485,7 +559,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
                     pthread_mutex_unlock(&graph_lock);
                     cJSON_Delete(body_json);
                     send_json_error(client_fd, 400, "Missing person_a or person_b.");
-                    close(client_fd);
+                    kg_sock_close(client_fd);
                     return;
                 }
                 ok = graph_add_spouse(graph, j_a->valuestring, j_b->valuestring, err_buf, sizeof(err_buf));
@@ -504,7 +578,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             } else {
                 send_json_error(client_fd, 400, err_buf);
             }
-            close(client_fd);
+            kg_sock_close(client_fd);
             return;
         }
 
@@ -513,7 +587,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             cJSON *body_json = cJSON_Parse(body_ptr);
             if (!body_json) {
                 send_json_error(client_fd, 400, "Invalid JSON payload.");
-                close(client_fd);
+                kg_sock_close(client_fd);
                 return;
             }
 
@@ -548,7 +622,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             } else {
                 send_json_error(client_fd, 400, err_buf[0] ? err_buf : "Failed to remove relationship.");
             }
-            close(client_fd);
+            kg_sock_close(client_fd);
             return;
         }
 
@@ -557,7 +631,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             char id[MAX_ID_LEN] = {0};
             if (!get_query_param(query, "id", id, sizeof(id))) {
                 send_json_error(client_fd, 400, "Missing required query parameter 'id'.");
-                close(client_fd);
+                kg_sock_close(client_fd);
                 return;
             }
 
@@ -571,7 +645,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             } else {
                 send_json_error(client_fd, 404, "Person not found in family graph.");
             }
-            close(client_fd);
+            kg_sock_close(client_fd);
             return;
         }
 
@@ -580,7 +654,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             char id[MAX_ID_LEN] = {0};
             if (!get_query_param(query, "id", id, sizeof(id))) {
                 send_json_error(client_fd, 400, "Missing required query parameter 'id'.");
-                close(client_fd);
+                kg_sock_close(client_fd);
                 return;
             }
 
@@ -594,7 +668,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             } else {
                 send_json_error(client_fd, 404, "Person not found in family graph.");
             }
-            close(client_fd);
+            kg_sock_close(client_fd);
             return;
         }
 
@@ -604,7 +678,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             char b_id[MAX_ID_LEN] = {0};
             if (!get_query_param(query, "a", a_id, sizeof(a_id)) || !get_query_param(query, "b", b_id, sizeof(b_id))) {
                 send_json_error(client_fd, 400, "Missing parameters 'a' or 'b'.");
-                close(client_fd);
+                kg_sock_close(client_fd);
                 return;
             }
 
@@ -624,7 +698,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             } else {
                 send_json_error(client_fd, 404, "One or both people not found.");
             }
-            close(client_fd);
+            kg_sock_close(client_fd);
             return;
         }
 
@@ -639,7 +713,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             } else {
                 send_json_error(client_fd, 500, "Failed to write data files.");
             }
-            close(client_fd);
+            kg_sock_close(client_fd);
             return;
         }
 
@@ -660,7 +734,7 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             } else {
                 send_json_error(client_fd, 500, err_buf[0] ? err_buf : "Failed to load data.");
             }
-            close(client_fd);
+            kg_sock_close(client_fd);
             return;
         }
 
@@ -674,19 +748,19 @@ static void handle_client_request(int client_fd, ServerConfig *config) {
             pthread_mutex_unlock(&graph_lock);
 
             send_json_success(client_fd, "Reset to rich sample dataset (Montgomery-Sterling Dynasty).", NULL);
-            close(client_fd);
+            kg_sock_close(client_fd);
             return;
         }
 
         // Unknown API route
         send_json_error(client_fd, 404, "Endpoint not found.");
-        close(client_fd);
+        kg_sock_close(client_fd);
         return;
     }
 
     /* ---------------- STATIC FILE SERVING ---------------- */
     serve_static_file(client_fd, config->web_root, path);
-    close(client_fd);
+    kg_sock_close(client_fd);
 }
 
 static void* client_thread_func(void *arg) {
@@ -699,16 +773,28 @@ static void* client_thread_func(void *arg) {
 int server_start(ServerConfig *config) {
     if (!config) return -1;
 
-    signal(SIGPIPE, SIG_IGN); // Ignore broken pipe when clients disconnect early
-
-    server_socket_fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (server_socket_fd < 0) {
-        perror("socket creation failed");
+#ifdef _WIN32
+    WSADATA wsa_data;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0) {
+        fprintf(stderr, "WSAStartup failed.\n");
         return -1;
+    }
+#endif
+
+#ifdef SIGPIPE
+    signal(SIGPIPE, SIG_IGN); // Ignore broken pipe when clients disconnect early
+#endif
+
+    int exit_code = 0;
+    server_socket_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (server_socket_fd == KG_INVALID_SOCKET) {
+        perror("socket creation failed");
+        exit_code = -1;
+        goto cleanup;
     }
 
     int opt = 1;
-    setsockopt(server_socket_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    setsockopt(server_socket_fd, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
 
     struct sockaddr_in address;
     memset(&address, 0, sizeof(address));
@@ -717,40 +803,40 @@ int server_start(ServerConfig *config) {
     address.sin_port = htons(config->port);
 
     if (bind(server_socket_fd, (struct sockaddr*)&address, sizeof(address)) < 0) {
-        fprintf(stderr, "\n❌ [ERROR] Port %d is already in use by another process!\n", config->port);
-        fprintf(stderr, "   • Your KinGraph server may already be running: try visiting http://localhost:%d\n", config->port);
-        fprintf(stderr, "   • To kill the previous process on port %d, run: kill $(lsof -t -i :%d)\n", config->port, config->port);
-        fprintf(stderr, "   • Or launch on a different port: ./kingraph_server --port %d --web-root %s\n\n", config->port + 1, config->web_root);
-        close(server_socket_fd);
-        return -1;
+        fprintf(stderr, "\n[ERROR] Port %d is already in use by another process!\n", config->port);
+        fprintf(stderr, "  * Your KinGraph server may already be running: try visiting http://localhost:%d\n", config->port);
+        fprintf(stderr, "  * Or launch on a different port: ./kingraph_server --port %d --web-root %s\n\n", config->port + 1, config->web_root);
+        exit_code = -1;
+        goto cleanup;
     }
 
     if (listen(server_socket_fd, 64) < 0) {
         perror("socket listen failed");
-        close(server_socket_fd);
-        return -1;
+        exit_code = -1;
+        goto cleanup;
     }
 
     printf("\n======================================================\n");
-    printf("  🚀 KinGraph C Backend Server Running\n");
+    printf("  KinGraph C Backend Server Running\n");
     printf("  Port:     %d\n", config->port);
     printf("  Web Root: %s\n", config->web_root);
     printf("  URL:      http://localhost:%d\n", config->port);
     printf("======================================================\n\n");
+    fflush(stdout);
 
     while (server_running) {
         struct sockaddr_in client_addr;
         socklen_t client_len = sizeof(client_addr);
-        int client_fd = accept(server_socket_fd, (struct sockaddr*)&client_addr, &client_len);
+        kg_socket_t client_fd = accept(server_socket_fd, (struct sockaddr*)&client_addr, &client_len);
 
-        if (client_fd < 0) {
+        if (client_fd == KG_INVALID_SOCKET) {
             if (!server_running) break;
             continue;
         }
 
         ClientThreadArgs *cta = (ClientThreadArgs*)malloc(sizeof(ClientThreadArgs));
         if (!cta) {
-            close(client_fd);
+            kg_sock_close(client_fd);
             continue;
         }
         cta->client_fd = client_fd;
@@ -760,15 +846,18 @@ int server_start(ServerConfig *config) {
         if (pthread_create(&tid, NULL, client_thread_func, cta) == 0) {
             pthread_detach(tid);
         } else {
-            close(client_fd);
+            kg_sock_close(client_fd);
             free(cta);
         }
     }
 
-    if (server_socket_fd >= 0) {
-        close(server_socket_fd);
-        server_socket_fd = -1;
+cleanup:
+    if (server_socket_fd != KG_INVALID_SOCKET) {
+        kg_sock_close(server_socket_fd);
+        server_socket_fd = KG_INVALID_SOCKET;
     }
-
-    return 0;
+#ifdef _WIN32
+    WSACleanup();
+#endif
+    return exit_code;
 }
