@@ -158,6 +158,30 @@ void test_graph_and_cycle_detection(void) {
     TEST_ASSERT(graph_has_spouse(graph_get_vertex(g, "P1"), "P2"), "P1 has spouse P2");
     TEST_ASSERT(graph_has_spouse(graph_get_vertex(g, "P2"), "P1"), "P2 has spouse P1");
 
+    // Both parents connected to one child, 3rd parent rejected
+    TEST_ASSERT(graph_add_parent_child(g, "P2", "C1", err, sizeof(err)), "Add second parent P2 -> C1");
+    TEST_ASSERT(graph_get_vertex(g, "C1")->in_degree == 2, "Child C1 has 2 parents");
+    graph_add_person(g, person_create("P3", "Extra Parent", "Male", 1961, 0, 1, ""), err, sizeof(err));
+    TEST_ASSERT(!graph_add_parent_child(g, "P3", "C1", err, sizeof(err)), "Reject 3rd parent for C1");
+
+    // Parent/ancestor cannot be spouse & spouse cannot be parent
+    TEST_ASSERT(!graph_add_spouse(g, "P1", "C1", err, sizeof(err)), "Reject parent P1 as spouse of child C1");
+    TEST_ASSERT(!graph_add_spouse(g, "G1", "C1", err, sizeof(err)), "Reject grandparent G1 as spouse of grandchild C1");
+    TEST_ASSERT(!graph_add_parent_child(g, "P1", "P2", err, sizeof(err)), "Reject spouse P1 as parent of spouse P2");
+
+    // Siblings cannot be spouses or parent-child
+    graph_add_person(g, person_create("C2", "Sibling Child", "Male", 1992, 0, 1, ""), err, sizeof(err));
+    TEST_ASSERT(graph_add_parent_child(g, "P1", "C2", err, sizeof(err)), "Add sibling C2 under P1");
+    TEST_ASSERT(!graph_add_spouse(g, "C1", "C2", err, sizeof(err)), "Reject siblings C1 and C2 as spouses");
+    TEST_ASSERT(!graph_add_parent_child(g, "C1", "C2", err, sizeof(err)), "Reject sibling C1 as parent of sibling C2");
+
+    // Timeline paradoxes rejected
+    graph_add_person(g, person_create("Y1", "Young Person", "Female", 2005, 0, 1, ""), err, sizeof(err));
+    TEST_ASSERT(!graph_add_parent_child(g, "Y1", "C1", err, sizeof(err)), "Reject parent born after child");
+    graph_add_person(g, person_create("D1", "Deceased Early", "Male", 1900, 1950, 0, ""), err, sizeof(err));
+    TEST_ASSERT(!graph_add_parent_child(g, "D1", "C1", err, sizeof(err)), "Reject child born decades after parent died");
+    TEST_ASSERT(!graph_add_spouse(g, "D1", "Y1", err, sizeof(err)), "Reject spouse born after partner died");
+
     graph_destroy(g);
 }
 
@@ -205,12 +229,16 @@ void test_algorithms_and_pathfinding(void) {
     algo_compute_generations(g);
     Person *p_arthur = graph_get_person(g, "P01");
     Person *p_julian = graph_get_person(g, "P03");
+    Person *p_clara = graph_get_person(g, "P04");
     Person *p_lucas = graph_get_person(g, "P08");
+    Person *p_zoe = graph_get_person(g, "P15");
     Person *p_leo = graph_get_person(g, "P14");
 
     TEST_ASSERT(p_arthur && p_arthur->generation == 1, "Arthur Sterling is Generation 1 (Founder)");
     TEST_ASSERT(p_julian && p_julian->generation == 2, "Julian Sterling is Generation 2 (Son)");
+    TEST_ASSERT(p_clara && p_clara->generation == 2, "Clara Bennett (spouse) aligns to Generation 2");
     TEST_ASSERT(p_lucas && p_lucas->generation == 3, "Lucas Sterling is Generation 3 (Grandson)");
+    TEST_ASSERT(p_zoe && p_zoe->generation == 3, "Zoe Martinez (spouse) aligns to Generation 3");
     TEST_ASSERT(p_leo && p_leo->generation == 4, "Leo Sterling is Generation 4 (Great-grandson)");
 
     // 2. DFS Ancestors of Lucas (P08)

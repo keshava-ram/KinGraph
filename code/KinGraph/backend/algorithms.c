@@ -25,42 +25,36 @@ static const char* get_gender_label(const char *gender, const char *male_str, co
 void algo_compute_generations(FamilyGraph *graph) {
     if (!graph || graph->vertex_count == 0) return;
 
-    // Reset all generations to 0
+    // Initialize all vertices to generation 1 (minimum depth)
     GraphVertex *v = graph->vertices_head;
     while (v) {
-        if (v->person) v->person->generation = 0;
+        if (v->person) v->person->generation = 1;
         v = v->next;
     }
 
     Queue *q = queue_create();
     if (!q) return;
 
-    // Phase 1: Identify root individuals (in_degree == 0, i.e., no recorded parents)
+    // Seed BFS from all root individuals (in_degree == 0)
     v = graph->vertices_head;
     while (v) {
         if (v->in_degree == 0 && v->person) {
-            v->person->generation = 1;
             queue_enqueue(q, v);
-
-            // If root has a spouse with no parents, also set spouse to Gen 1
-            Edge *sp = v->spouses;
-            while (sp) {
-                if (sp->target && sp->target->in_degree == 0 && sp->target->person && sp->target->person->generation == 0) {
-                    sp->target->person->generation = 1;
-                    queue_enqueue(q, sp->target);
-                }
-                sp = sp->next;
-            }
         }
         v = v->next;
     }
 
-    // Phase 2: BFS propagation of generations
-    while (!queue_is_empty(q)) {
-        GraphVertex *curr = (GraphVertex*)queue_dequeue(q);
-        int current_gen = curr->person ? curr->person->generation : 1;
+    // BFS propagation: push child generations downward and align unparented spouses
+    size_t max_steps = (graph->vertex_count + 1) * (graph->vertex_count + 1);
+    size_t steps = 0;
 
-        // Traverse children: generation = current_gen + 1
+    while (!queue_is_empty(q) && steps < max_steps) {
+        steps++;
+        GraphVertex *curr = (GraphVertex*)queue_dequeue(q);
+        if (!curr || !curr->person) continue;
+        int current_gen = curr->person->generation;
+
+        // Propagate generation + 1 to children
         Edge *c = curr->children;
         while (c) {
             GraphVertex *child_v = c->target;
@@ -73,27 +67,18 @@ void algo_compute_generations(FamilyGraph *graph) {
             c = c->next;
         }
 
-        // Align spouses on the same generation level
+        // Align unparented spouses (in-laws with in_degree == 0) to this generation
         Edge *s = curr->spouses;
         while (s) {
             GraphVertex *spouse_v = s->target;
-            if (spouse_v && spouse_v->person) {
-                if (spouse_v->person->generation == 0) {
+            if (spouse_v && spouse_v->person && spouse_v->in_degree == 0) {
+                if (spouse_v->person->generation < current_gen) {
                     spouse_v->person->generation = current_gen;
                     queue_enqueue(q, spouse_v);
                 }
             }
             s = s->next;
         }
-    }
-
-    // Phase 3: Any disconnected or isolated nodes get generation 1
-    v = graph->vertices_head;
-    while (v) {
-        if (v->person && v->person->generation == 0) {
-            v->person->generation = 1;
-        }
-        v = v->next;
     }
 
     queue_destroy(q, false);

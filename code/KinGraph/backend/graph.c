@@ -1,4 +1,5 @@
 #include "graph.h"
+#include "queue.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -151,13 +152,91 @@ bool graph_update_person(FamilyGraph *graph, const Person *updated, char *err_ms
     }
 
     // Update mutable fields (ID remains immutable key)
-    strncpy(v->person->name, updated->name, MAX_NAME_LEN - 1);
-    strncpy(v->person->gender, updated->gender, MAX_GENDER_LEN - 1);
-    v->person->birth_year = updated->birth_year;
-    v->person->death_year = updated->death_year;
-    v->person->is_living = updated->is_living;
-    strncpy(v->person->bio, updated->bio, MAX_BIO_LEN - 1);
+    Person candidate = *v->person;
+    strncpy(candidate.name, updated->name, MAX_NAME_LEN - 1);
+    candidate.name[MAX_NAME_LEN - 1] = '\0';
+    strncpy(candidate.gender, (strlen(updated->gender) > 0) ? updated->gender : "Unknown", MAX_GENDER_LEN - 1);
+    candidate.gender[MAX_GENDER_LEN - 1] = '\0';
+    candidate.birth_year = updated->birth_year;
+    candidate.death_year = updated->death_year;
+    candidate.is_living = (updated->death_year > 0) ? 0 : updated->is_living;
+    strncpy(candidate.bio, updated->bio, MAX_BIO_LEN - 1);
+    candidate.bio[MAX_BIO_LEN - 1] = '\0';
 
+    if (!person_validate(&candidate, err_msg, err_len)) {
+        return false;
+    }
+
+    // Validate timeline consistency against existing parents
+    Edge *p_edge = v->parents;
+    while (p_edge) {
+        GraphVertex *pv = p_edge->target;
+        if (pv && pv->person) {
+            if (pv->person->birth_year > 0 && candidate.birth_year > 0 &&
+                pv->person->birth_year >= candidate.birth_year) {
+                if (err_msg) snprintf(err_msg, err_len,
+                    "Birth year (%d) cannot be on or before parent '%s' (%d).",
+                    candidate.birth_year, pv->person->name, pv->person->birth_year);
+                return false;
+            }
+            if (pv->person->death_year > 0 && candidate.birth_year > 0 &&
+                candidate.birth_year > pv->person->death_year + 1) {
+                if (err_msg) snprintf(err_msg, err_len,
+                    "Birth year (%d) cannot be after parent '%s' died (%d).",
+                    candidate.birth_year, pv->person->name, pv->person->death_year);
+                return false;
+            }
+        }
+        p_edge = p_edge->next;
+    }
+
+    // Validate timeline consistency against existing children
+    Edge *c_edge = v->children;
+    while (c_edge) {
+        GraphVertex *cv = c_edge->target;
+        if (cv && cv->person) {
+            if (candidate.birth_year > 0 && cv->person->birth_year > 0 &&
+                candidate.birth_year >= cv->person->birth_year) {
+                if (err_msg) snprintf(err_msg, err_len,
+                    "Birth year (%d) cannot be on or after child '%s' (%d).",
+                    candidate.birth_year, cv->person->name, cv->person->birth_year);
+                return false;
+            }
+            if (candidate.death_year > 0 && cv->person->birth_year > 0 &&
+                cv->person->birth_year > candidate.death_year + 1) {
+                if (err_msg) snprintf(err_msg, err_len,
+                    "Death year (%d) cannot precede child '%s' birth (%d).",
+                    candidate.death_year, cv->person->name, cv->person->birth_year);
+                return false;
+            }
+        }
+        c_edge = c_edge->next;
+    }
+
+    // Validate timeline overlap against existing spouses
+    Edge *s_edge = v->spouses;
+    while (s_edge) {
+        GraphVertex *sv = s_edge->target;
+        if (sv && sv->person) {
+            if (candidate.birth_year > 0 && sv->person->death_year > 0 &&
+                candidate.birth_year > sv->person->death_year) {
+                if (err_msg) snprintf(err_msg, err_len,
+                    "Birth year (%d) cannot be after spouse '%s' died (%d).",
+                    candidate.birth_year, sv->person->name, sv->person->death_year);
+                return false;
+            }
+            if (candidate.death_year > 0 && sv->person->birth_year > 0 &&
+                sv->person->birth_year > candidate.death_year) {
+                if (err_msg) snprintf(err_msg, err_len,
+                    "Death year (%d) cannot be before spouse '%s' was born (%d).",
+                    candidate.death_year, sv->person->name, sv->person->birth_year);
+                return false;
+            }
+        }
+        s_edge = s_edge->next;
+    }
+
+    *v->person = candidate;
     return true;
 }
 
@@ -244,6 +323,21 @@ bool graph_remove_person(FamilyGraph *graph, const char *person_id, char *err_ms
 }
 
 /**
+ * Checks whether two vertices share at least one recorded biological parent.
+ */
+static bool share_parent(const GraphVertex *va, const GraphVertex *vb) {
+    if (!va || !vb) return false;
+    Edge *pa = va->parents;
+    while (pa) {
+        if (edge_list_contains(vb->parents, pa->target_id)) {
+            return true;
+        }
+        pa = pa->next;
+    }
+    return false;
+}
+
+/**
  * Checks reachability along directed parent-to-child edges using an iterative queue (BFS).
  * Returns true if dest_id is reachable from src_id (i.e. dest_id is a descendant of src_id).
  */
@@ -251,40 +345,47 @@ static bool is_reachable_parent_to_child(const FamilyGraph *graph, const char *s
     if (!graph || !src_id || !dest_id) return false;
     if (strcmp(src_id, dest_id) == 0) return true;
 
-    // Use a visited hash set or table for traversal
     HashMap *visited = hashmap_create(64);
-    
-    // Allocate a small traversal queue for IDs
-    const char *queue[1024];
-    int front = 0, rear = 0;
+    Queue *q = queue_create();
+    if (!visited || !q) {
+        if (visited) hashmap_destroy(visited, false);
+        if (q) queue_destroy(q, false);
+        return false;
+    }
 
-    queue[rear++] = src_id;
+    GraphVertex *src_v = graph_get_vertex(graph, src_id);
+    if (!src_v) {
+        queue_destroy(q, false);
+        hashmap_destroy(visited, false);
+        return false;
+    }
+
+    queue_enqueue(q, src_v);
     hashmap_put(visited, src_id, (void*)1);
 
     bool reachable = false;
 
-    while (front < rear) {
-        const char *curr_id = queue[front++];
-        if (strcmp(curr_id, dest_id) == 0) {
+    while (!queue_is_empty(q)) {
+        GraphVertex *curr = (GraphVertex*)queue_dequeue(q);
+        if (!curr || !curr->person) continue;
+        if (strcmp(curr->person->id, dest_id) == 0) {
             reachable = true;
             break;
         }
 
-        GraphVertex *v = graph_get_vertex(graph, curr_id);
-        if (v) {
-            Edge *e = v->children;
-            while (e) {
-                if (!hashmap_contains(visited, e->target_id)) {
-                    hashmap_put(visited, e->target_id, (void*)1);
-                    if (rear < 1024) {
-                        queue[rear++] = e->target_id;
-                    }
+        Edge *e = curr->children;
+        while (e) {
+            if (!hashmap_contains(visited, e->target_id)) {
+                hashmap_put(visited, e->target_id, (void*)1);
+                if (e->target) {
+                    queue_enqueue(q, e->target);
                 }
-                e = e->next;
             }
+            e = e->next;
         }
     }
 
+    queue_destroy(q, false);
     hashmap_destroy(visited, false);
     return reachable;
 }
@@ -319,6 +420,18 @@ bool graph_add_parent_child(FamilyGraph *graph, const char *parent_id, const cha
         return false;
     }
 
+    // Spouses cannot be parent and child
+    if (graph_has_spouse(p_v, child_id) || graph_has_spouse(c_v, parent_id)) {
+        if (err_msg) snprintf(err_msg, err_len, "Invalid relationship: '%s' and '%s' are recorded as spouses and cannot be parent and child.", parent_id, child_id);
+        return false;
+    }
+
+    // Siblings cannot be parent and child
+    if (share_parent(p_v, c_v)) {
+        if (err_msg) snprintf(err_msg, err_len, "Invalid relationship: '%s' and '%s' share a parent (siblings).", parent_id, child_id);
+        return false;
+    }
+
     // Cycle detection: Can parent_id be reached from child_id?
     // If child_id is already an ancestor of parent_id, adding parent -> child creates a cycle!
     if (is_reachable_parent_to_child(graph, child_id, parent_id)) {
@@ -326,7 +439,23 @@ bool graph_add_parent_child(FamilyGraph *graph, const char *parent_id, const cha
         return false;
     }
 
-    // Optional biological check: maximum 2 parents
+    // Chronological sanity checks
+    if (p_v->person && c_v->person) {
+        if (p_v->person->birth_year > 0 && c_v->person->birth_year > 0 &&
+            p_v->person->birth_year >= c_v->person->birth_year) {
+            if (err_msg) snprintf(err_msg, err_len, "Invalid timeline: parent '%s' (born %d) cannot be born in the same year or after child '%s' (born %d).",
+                                  p_v->person->name, p_v->person->birth_year, c_v->person->name, c_v->person->birth_year);
+            return false;
+        }
+        if (p_v->person->death_year > 0 && c_v->person->birth_year > 0 &&
+            c_v->person->birth_year > p_v->person->death_year + 1) {
+            if (err_msg) snprintf(err_msg, err_len, "Invalid timeline: child '%s' (born %d) cannot be born after parent '%s' died (%d).",
+                                  c_v->person->name, c_v->person->birth_year, p_v->person->name, p_v->person->death_year);
+            return false;
+        }
+    }
+
+    // Biological check: maximum 2 parents
     if (c_v->in_degree >= 2) {
         if (err_msg) snprintf(err_msg, err_len, "Child '%s' already has 2 parents recorded.", child_id);
         return false;
@@ -411,6 +540,38 @@ bool graph_add_spouse(FamilyGraph *graph, const char *person_a, const char *pers
     if (edge_list_contains(va->spouses, person_b)) {
         if (err_msg) snprintf(err_msg, err_len, "Spouse relationship already exists.");
         return false;
+    }
+
+    // Parents/ancestors/descendants cannot be spouses
+    if (is_reachable_parent_to_child(graph, person_a, person_b)) {
+        if (err_msg) snprintf(err_msg, err_len, "Invalid relationship: '%s' is an ancestor of '%s'. A parent or ancestor cannot be a spouse.", person_a, person_b);
+        return false;
+    }
+    if (is_reachable_parent_to_child(graph, person_b, person_a)) {
+        if (err_msg) snprintf(err_msg, err_len, "Invalid relationship: '%s' is an ancestor of '%s'. A parent or ancestor cannot be a spouse.", person_b, person_a);
+        return false;
+    }
+
+    // Siblings cannot be spouses
+    if (share_parent(va, vb)) {
+        if (err_msg) snprintf(err_msg, err_len, "Invalid relationship: '%s' and '%s' share a parent (siblings) and cannot be spouses.", person_a, person_b);
+        return false;
+    }
+
+    // Lifespan overlap check
+    if (va->person && vb->person) {
+        if (va->person->birth_year > 0 && vb->person->death_year > 0 &&
+            va->person->birth_year > vb->person->death_year) {
+            if (err_msg) snprintf(err_msg, err_len, "Invalid timeline: '%s' (born %d) could not be a spouse of '%s' (died %d).",
+                                  va->person->name, va->person->birth_year, vb->person->name, vb->person->death_year);
+            return false;
+        }
+        if (vb->person->birth_year > 0 && va->person->death_year > 0 &&
+            vb->person->birth_year > va->person->death_year) {
+            if (err_msg) snprintf(err_msg, err_len, "Invalid timeline: '%s' (born %d) could not be a spouse of '%s' (died %d).",
+                                  vb->person->name, vb->person->birth_year, va->person->name, va->person->death_year);
+            return false;
+        }
     }
 
     Edge *ea = edge_create(person_b, vb);

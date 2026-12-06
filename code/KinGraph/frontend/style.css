@@ -1397,6 +1397,47 @@ body::before {
     color: var(--text-secondary);
 }
 
+.pill-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.25rem 0.55rem;
+    border: 1px solid var(--border-ink);
+    border-radius: var(--radius-pill);
+    background: var(--bg-base);
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.2s ease, color 0.2s ease, transform 0.2s var(--ease-morph);
+}
+
+.pill-item:hover {
+    background: var(--bg-recessed);
+    transform: translateY(-1px);
+}
+
+.pill-unlink {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    margin-left: 0.1rem;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.pill-unlink:hover {
+    background: var(--terracotta);
+    color: #fff;
+}
+
 .rel-pill {
     padding: 0.25rem 0.6rem;
     border: 1px solid var(--border-ink);

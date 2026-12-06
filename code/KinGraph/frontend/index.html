@@ -669,22 +669,31 @@
 
                 <div class="form-row">
                     <div class="form-group flex-1">
-                        <label for="newParent">Initial Parent (Optional)</label>
-                        <select id="newParent" class="form-select">
-                            <option value="">-- No Parent (Root/Founder) --</option>
+                        <label for="newParent1">Parent 1 (Optional)</label>
+                        <select id="newParent1" class="form-select">
+                            <option value="">-- No Parent 1 --</option>
                         </select>
                     </div>
                     <div class="form-group flex-1">
-                        <label for="newSpouse">Initial Spouse (Optional)</label>
-                        <select id="newSpouse" class="form-select">
-                            <option value="">-- No Spouse --</option>
+                        <label for="newParent2">Parent 2 (Optional)</label>
+                        <select id="newParent2" class="form-select">
+                            <option value="">-- No Parent 2 --</option>
                         </select>
                     </div>
                 </div>
 
+                <div class="form-group">
+                    <label for="newSpouse">Initial Spouse (Optional)</label>
+                    <select id="newSpouse" class="form-select">
+                        <option value="">-- No Spouse --</option>
+                    </select>
+                </div>
+
+                <div class="cycle-warning-box" id="addMemberWarning" style="display:none;"></div>
+
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" onclick="closeModal('addMemberModal')">Cancel</button>
-                    <button type="submit" class="btn btn-primary">Create Member</button>
+                    <button type="submit" id="btnAddMemberSubmit" class="btn btn-primary">Create Member</button>
                 </div>
             </form>
         </div>
@@ -714,12 +723,22 @@
 
                 <div class="form-row">
                     <div class="form-group flex-1">
-                        <label id="lblConnectA" for="connectPersonA">Parent</label>
-                        <select id="connectPersonA" class="form-select" required></select>
+                        <label id="lblConnectA" for="connectPersonA">Parent 1</label>
+                        <select id="connectPersonA" class="form-select" required>
+                            <option value="">-- Select Person --</option>
+                        </select>
+                    </div>
+                    <div class="form-group flex-1" id="connectParent2Group">
+                        <label for="connectPersonA2">Parent 2 (Optional)</label>
+                        <select id="connectPersonA2" class="form-select">
+                            <option value="">-- No Second Parent --</option>
+                        </select>
                     </div>
                     <div class="form-group flex-1">
                         <label id="lblConnectB" for="connectPersonB">Child</label>
-                        <select id="connectPersonB" class="form-select" required></select>
+                        <select id="connectPersonB" class="form-select" required>
+                            <option value="">-- Select Person --</option>
+                        </select>
                     </div>
                 </div>
 
@@ -727,7 +746,7 @@
 
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" onclick="closeModal('connectModal')">Cancel</button>
-                    <button type="submit" class="btn btn-primary">Create Connection</button>
+                    <button type="submit" id="btnConnectSubmit" class="btn btn-primary">Create Connection</button>
                 </div>
             </form>
         </div>
@@ -762,17 +781,18 @@
                     </div>
                     <div class="form-group flex-1">
                         <label for="editBirth">Birth Year</label>
-                        <input type="number" id="editBirth">
+                        <input type="number" id="editBirth" min="1000" max="2030">
                     </div>
                     <div class="form-group flex-1">
                         <label for="editDeath">Death Year</label>
-                        <input type="number" id="editDeath">
+                        <input type="number" id="editDeath" min="1000" max="2030">
                     </div>
                 </div>
                 <div class="form-group">
                     <label for="editBio">Biography</label>
                     <textarea id="editBio" rows="2"></textarea>
                 </div>
+                <div class="cycle-warning-box" id="editMemberWarning" style="display:none;"></div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" onclick="closeModal('editMemberModal')">Cancel</button>
                     <button type="submit" class="btn btn-primary">Save Changes</button>

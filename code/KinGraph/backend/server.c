@@ -433,6 +433,52 @@ static void handle_client_request(kg_socket_t client_fd, ServerConfig *config) {
             }
 
             pthread_mutex_lock(&graph_lock);
+            // Extract optional initial relationships (parent_id, parent2_id / parent_ids, spouse_id)
+            const char *p1_id = NULL;
+            const char *p2_id = NULL;
+            const char *sp_id = NULL;
+
+            cJSON *initial_parent = cJSON_GetObjectItemCaseSensitive(body_json, "parent_id");
+            if (cJSON_IsString(initial_parent) && initial_parent->valuestring && strlen(initial_parent->valuestring) > 0) {
+                p1_id = initial_parent->valuestring;
+            }
+            cJSON *initial_parent2 = cJSON_GetObjectItemCaseSensitive(body_json, "parent2_id");
+            if (cJSON_IsString(initial_parent2) && initial_parent2->valuestring && strlen(initial_parent2->valuestring) > 0) {
+                p2_id = initial_parent2->valuestring;
+            }
+            cJSON *parent_ids_arr = cJSON_GetObjectItemCaseSensitive(body_json, "parent_ids");
+            if (cJSON_IsArray(parent_ids_arr)) {
+                int arr_len = cJSON_GetArraySize(parent_ids_arr);
+                for (int i = 0; i < arr_len; i++) {
+                    cJSON *item = cJSON_GetArrayItem(parent_ids_arr, i);
+                    if (cJSON_IsString(item) && item->valuestring && strlen(item->valuestring) > 0) {
+                        if (!p1_id) p1_id = item->valuestring;
+                        else if (!p2_id) p2_id = item->valuestring;
+                    }
+                }
+            }
+            cJSON *initial_spouse = cJSON_GetObjectItemCaseSensitive(body_json, "spouse_id");
+            if (cJSON_IsString(initial_spouse) && initial_spouse->valuestring && strlen(initial_spouse->valuestring) > 0) {
+                sp_id = initial_spouse->valuestring;
+            }
+
+            if (p1_id && p2_id && strcmp(p1_id, p2_id) == 0) {
+                person_free(p);
+                pthread_mutex_unlock(&graph_lock);
+                cJSON_Delete(body_json);
+                send_json_error(client_fd, 400, "Parent 1 and Parent 2 cannot be the same person.");
+                kg_sock_close(client_fd);
+                return;
+            }
+            if (sp_id && ((p1_id && strcmp(sp_id, p1_id) == 0) || (p2_id && strcmp(sp_id, p2_id) == 0))) {
+                person_free(p);
+                pthread_mutex_unlock(&graph_lock);
+                cJSON_Delete(body_json);
+                send_json_error(client_fd, 400, "A parent cannot be selected as a spouse.");
+                kg_sock_close(client_fd);
+                return;
+            }
+
             bool added = graph_add_person(graph, p, err_buf, sizeof(err_buf));
             if (!added) {
                 person_free(p);
@@ -443,14 +489,25 @@ static void handle_client_request(kg_socket_t client_fd, ServerConfig *config) {
                 return;
             }
 
-            // Check if initial parent_id or spouse_id was provided in the creation payload
-            cJSON *initial_parent = cJSON_GetObjectItemCaseSensitive(body_json, "parent_id");
-            if (cJSON_IsString(initial_parent) && initial_parent->valuestring && strlen(initial_parent->valuestring) > 0) {
-                graph_add_parent_child(graph, initial_parent->valuestring, p->id, NULL, 0);
+            bool rel_ok = true;
+            if (p1_id) {
+                rel_ok = graph_add_parent_child(graph, p1_id, p->id, err_buf, sizeof(err_buf));
             }
-            cJSON *initial_spouse = cJSON_GetObjectItemCaseSensitive(body_json, "spouse_id");
-            if (cJSON_IsString(initial_spouse) && initial_spouse->valuestring && strlen(initial_spouse->valuestring) > 0) {
-                graph_add_spouse(graph, p->id, initial_spouse->valuestring, NULL, 0);
+            if (rel_ok && p2_id) {
+                rel_ok = graph_add_parent_child(graph, p2_id, p->id, err_buf, sizeof(err_buf));
+            }
+            if (rel_ok && sp_id) {
+                rel_ok = graph_add_spouse(graph, p->id, sp_id, err_buf, sizeof(err_buf));
+            }
+
+            if (!rel_ok) {
+                // Roll back newly added vertex and any partial relationships
+                graph_remove_person(graph, p->id, NULL, 0);
+                pthread_mutex_unlock(&graph_lock);
+                cJSON_Delete(body_json);
+                send_json_error(client_fd, 400, err_buf);
+                kg_sock_close(client_fd);
+                return;
             }
 
             algo_compute_generations(graph);
@@ -486,14 +543,18 @@ static void handle_client_request(kg_socket_t client_fd, ServerConfig *config) {
 
             char err_buf[256] = {0};
             pthread_mutex_lock(&graph_lock);
-            bool updated = graph_update_person(graph, p, err_buf, sizeof(err_buf));
+            bool exists = (graph_get_vertex(graph, p->id) != NULL);
+            bool updated = exists ? graph_update_person(graph, p, err_buf, sizeof(err_buf)) : false;
+            if (!exists) {
+                snprintf(err_buf, sizeof(err_buf), "Person with ID '%s' not found.", p->id);
+            }
             person_free(p);
             pthread_mutex_unlock(&graph_lock);
 
             if (updated) {
                 send_json_success(client_fd, "Person updated successfully.", NULL);
             } else {
-                send_json_error(client_fd, 404, err_buf);
+                send_json_error(client_fd, exists ? 400 : 404, err_buf);
             }
             kg_sock_close(client_fd);
             return;

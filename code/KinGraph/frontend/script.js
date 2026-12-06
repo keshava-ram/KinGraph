@@ -45,6 +45,7 @@ document.addEventListener('DOMContentLoaded', () => {
     initTheme();
     initTabs();
     initSvgControls();
+    initAddMemberValidation();
     initConnectValidation();
     loadAllData();
     setTimeout(updateNavMorphPill, 60);
@@ -712,9 +713,10 @@ async function selectPerson(personId, options = {}) {
             pList.innerHTML = '<span class="text-muted">None recorded (Root Founder)</span>';
         } else {
             pList.innerHTML = data.parents.map(par => `
-                <div class="pill-item" onclick="selectPerson('${par.id}')">
-                    <span>${par.name || par.id}</span>
-                    <span class="badge badge-primary">${par.id}</span>
+                <div class="pill-item" onclick="selectPerson('${escapeJsArg(par.id)}')">
+                    <span>${escapeHtml(par.name || par.id)}</span>
+                    <span class="badge badge-primary">${escapeHtml(par.id)}</span>
+                    <button type="button" class="pill-unlink" title="Remove parent link" onclick="event.stopPropagation(); unlinkRelationship('parent_child', '${escapeJsArg(par.id)}', '${escapeJsArg(p.id)}')">&times;</button>
                 </div>
             `).join('');
         }
@@ -726,9 +728,10 @@ async function selectPerson(personId, options = {}) {
             sList.innerHTML = '<span class="text-muted">No spouse connected</span>';
         } else {
             sList.innerHTML = data.spouses.map(sp => `
-                <div class="pill-item" onclick="selectPerson('${sp.id}')">
-                    <span>${sp.name || sp.id}</span>
-                    <span class="badge badge-purple">${sp.id}</span>
+                <div class="pill-item" onclick="selectPerson('${escapeJsArg(sp.id)}')">
+                    <span>${escapeHtml(sp.name || sp.id)}</span>
+                    <span class="badge badge-purple">${escapeHtml(sp.id)}</span>
+                    <button type="button" class="pill-unlink" title="Remove spouse link" onclick="event.stopPropagation(); unlinkRelationship('spouse', '${escapeJsArg(p.id)}', '${escapeJsArg(sp.id)}')">&times;</button>
                 </div>
             `).join('');
         }
@@ -740,9 +743,10 @@ async function selectPerson(personId, options = {}) {
             cList.innerHTML = '<span class="text-muted">No descendants recorded</span>';
         } else {
             cList.innerHTML = data.children.map(ch => `
-                <div class="pill-item" onclick="selectPerson('${ch.id}')">
-                    <span>${ch.name || ch.id}</span>
-                    <span class="badge badge-success">${ch.id}</span>
+                <div class="pill-item" onclick="selectPerson('${escapeJsArg(ch.id)}')">
+                    <span>${escapeHtml(ch.name || ch.id)}</span>
+                    <span class="badge badge-success">${escapeHtml(ch.id)}</span>
+                    <button type="button" class="pill-unlink" title="Remove child link" onclick="event.stopPropagation(); unlinkRelationship('parent_child', '${escapeJsArg(p.id)}', '${escapeJsArg(ch.id)}')">&times;</button>
                 </div>
             `).join('');
         }
@@ -869,22 +873,27 @@ function populatePersonDropdowns() {
     const selects = [
         document.getElementById('selectPersonA'),
         document.getElementById('selectPersonB'),
-        document.getElementById('newParent'),
+        document.getElementById('newParent1'),
+        document.getElementById('newParent2'),
         document.getElementById('newSpouse'),
         document.getElementById('connectPersonA'),
+        document.getElementById('connectPersonA2'),
         document.getElementById('connectPersonB')
     ];
 
     selects.forEach(sel => {
         if (!sel) return;
         const currentVal = sel.value;
-        const defaultOption = sel.firstElementChild ? sel.firstElementChild.outerHTML : '';
+        const hasPlaceholder = sel.firstElementChild && sel.firstElementChild.value === '';
+        const defaultOption = hasPlaceholder ? sel.firstElementChild.outerHTML : '';
         sel.innerHTML = defaultOption;
 
         state.people.forEach(p => {
             const opt = document.createElement('option');
             opt.value = p.id;
-            opt.textContent = `${p.name} (${p.id}) [Gen ${p.generation || 1}]`;
+            const baseLabel = `${p.name} (${p.id}) [Gen ${p.generation || 1}]`;
+            opt.dataset.baseLabel = baseLabel;
+            opt.textContent = baseLabel;
             sel.appendChild(opt);
         });
 
@@ -1034,6 +1043,261 @@ function closeModal(id) {
     if (m) m.classList.remove('active');
 }
 
+function getPersonById(id) {
+    return state.people.find(x => x.id === id) || null;
+}
+
+function getPersonLabel(id) {
+    const p = getPersonById(id);
+    return p ? `${p.name} (${p.id})` : id;
+}
+
+function getParentsOf(id) {
+    if (!id) return [];
+    const seen = new Set();
+    const res = [];
+    state.parentChildEdges.forEach(e => {
+        if (e.child_id === id && !seen.has(e.parent_id)) {
+            seen.add(e.parent_id);
+            res.push(e.parent_id);
+        }
+    });
+    return res;
+}
+
+function getSpousesOf(id) {
+    if (!id) return [];
+    const seen = new Set();
+    const res = [];
+    state.spouseEdges.forEach(e => {
+        if (e.person_a === id && !seen.has(e.person_b)) {
+            seen.add(e.person_b);
+            res.push(e.person_b);
+        } else if (e.person_b === id && !seen.has(e.person_a)) {
+            seen.add(e.person_a);
+            res.push(e.person_a);
+        }
+    });
+    return res;
+}
+
+function areSpouses(idA, idB) {
+    if (!idA || !idB) return false;
+    return getSpousesOf(idA).includes(idB);
+}
+
+function isParentOf(parentId, childId) {
+    if (!parentId || !childId) return false;
+    return state.parentChildEdges.some(e => e.parent_id === parentId && e.child_id === childId);
+}
+
+function shareParent(idA, idB) {
+    if (!idA || !idB) return false;
+    const pA = getParentsOf(idA);
+    const pB = new Set(getParentsOf(idB));
+    return pA.some(pid => pB.has(pid));
+}
+
+function getAncestorsSet(id) {
+    const ancestors = new Set();
+    if (!id) return ancestors;
+    const queue = [...getParentsOf(id)];
+    while (queue.length > 0) {
+        const curr = queue.shift();
+        if (ancestors.has(curr)) continue;
+        ancestors.add(curr);
+        getParentsOf(curr).forEach(p => {
+            if (!ancestors.has(p)) queue.push(p);
+        });
+    }
+    return ancestors;
+}
+
+function checkParentChildTimeline(parent, childBirthYear, childLabel) {
+    if (!parent) return null;
+    if (parent.birth_year > 0 && childBirthYear > 0 && parent.birth_year >= childBirthYear) {
+        return `Invalid timeline: ${parent.name} (${parent.id}, born ${parent.birth_year}) cannot be born in the same year or after ${childLabel} (born ${childBirthYear}).`;
+    }
+    if (parent.death_year > 0 && childBirthYear > 0 && childBirthYear > parent.death_year + 1) {
+        return `Invalid timeline: ${childLabel} (born ${childBirthYear}) cannot be born after parent ${parent.name} (${parent.id}) died (${parent.death_year}).`;
+    }
+    return null;
+}
+
+function checkSpouseTimeline(personA, personB) {
+    if (!personA || !personB) return null;
+    if (personA.birth_year > 0 && personB.death_year > 0 && personA.birth_year > personB.death_year) {
+        return `Invalid timeline: ${personA.name} (born ${personA.birth_year}) could not be a spouse of ${personB.name} (died ${personB.death_year}).`;
+    }
+    if (personB.birth_year > 0 && personA.death_year > 0 && personB.birth_year > personA.death_year) {
+        return `Invalid timeline: ${personB.name} (born ${personB.birth_year}) could not be a spouse of ${personA.name} (died ${personA.death_year}).`;
+    }
+    return null;
+}
+
+function resetSelectOptionStates(sel) {
+    if (!sel) return;
+    Array.from(sel.options).forEach(opt => {
+        if (!opt.value) return;
+        opt.disabled = false;
+        if (opt.dataset.baseLabel) {
+            opt.textContent = opt.dataset.baseLabel;
+        }
+    });
+}
+
+function markOptionDisabled(sel, id, reasonTag) {
+    if (!sel || !id) return;
+    const opt = Array.from(sel.options).find(o => o.value === id);
+    if (opt) {
+        opt.disabled = true;
+        const base = opt.dataset.baseLabel || opt.textContent;
+        opt.textContent = `${base} — [${reasonTag}]`;
+    }
+}
+
+function initAddMemberValidation() {
+    const p1Sel = document.getElementById('newParent1');
+    const p2Sel = document.getElementById('newParent2');
+    const spSel = document.getElementById('newSpouse');
+    const idInput = document.getElementById('newId');
+    const nameInput = document.getElementById('newName');
+    const birthInput = document.getElementById('newBirth');
+    const deathInput = document.getElementById('newDeath');
+
+    if (p1Sel) {
+        p1Sel.addEventListener('change', () => {
+            const p1Id = p1Sel.value;
+            if (p2Sel && (!p2Sel.value || p2Sel.dataset.autoFilled === '1')) {
+                const spouses = getSpousesOf(p1Id);
+                const spVal = spSel ? spSel.value : '';
+                if (spouses.length === 1 && spouses[0] !== spVal) {
+                    p2Sel.value = spouses[0];
+                    p2Sel.dataset.autoFilled = '1';
+                } else if (!p1Id && p2Sel.dataset.autoFilled === '1') {
+                    p2Sel.value = '';
+                    delete p2Sel.dataset.autoFilled;
+                }
+            }
+            validateAddMemberSelection();
+        });
+    }
+
+    if (p2Sel) {
+        p2Sel.addEventListener('change', () => {
+            delete p2Sel.dataset.autoFilled;
+            validateAddMemberSelection();
+        });
+    }
+
+    [spSel, idInput, nameInput, birthInput, deathInput].forEach(el => {
+        if (el) {
+            el.addEventListener('change', validateAddMemberSelection);
+            el.addEventListener('input', validateAddMemberSelection);
+        }
+    });
+}
+
+function validateAddMemberSelection() {
+    const warnBox = document.getElementById('addMemberWarning');
+    const submitBtn = document.getElementById('btnAddMemberSubmit');
+    const p1Sel = document.getElementById('newParent1');
+    const p2Sel = document.getElementById('newParent2');
+    const spSel = document.getElementById('newSpouse');
+    const idEl = document.getElementById('newId');
+    const birthEl = document.getElementById('newBirth');
+    const deathEl = document.getElementById('newDeath');
+
+    if (!p1Sel || !p2Sel || !spSel) return true;
+
+    const p1Id = p1Sel.value;
+    const p2Id = p2Sel.value;
+    const spId = spSel.value;
+    const newId = idEl ? idEl.value.trim() : '';
+    const birthYear = birthEl ? (parseInt(birthEl.value, 10) || 0) : 0;
+    const deathYear = deathEl ? (parseInt(deathEl.value, 10) || 0) : 0;
+
+    resetSelectOptionStates(p1Sel);
+    resetSelectOptionStates(p2Sel);
+    resetSelectOptionStates(spSel);
+
+    // Prevent picking same person across Parent 1, Parent 2, and Spouse
+    if (p1Id) markOptionDisabled(p2Sel, p1Id, 'Selected as Parent 1');
+    if (p2Id) markOptionDisabled(p1Sel, p2Id, 'Selected as Parent 2');
+    if (spId) {
+        markOptionDisabled(p1Sel, spId, 'Selected as Spouse');
+        markOptionDisabled(p2Sel, spId, 'Selected as Spouse');
+    }
+
+    // Parents and their ancestors cannot be chosen as Initial Spouse
+    const blockedSpouses = new Set();
+    if (p1Id) {
+        blockedSpouses.add(p1Id);
+        markOptionDisabled(spSel, p1Id, 'Parent 1 — cannot be Spouse');
+        getAncestorsSet(p1Id).forEach(ancId => {
+            blockedSpouses.add(ancId);
+            markOptionDisabled(spSel, ancId, 'Ancestor via Parent 1');
+        });
+    }
+    if (p2Id) {
+        blockedSpouses.add(p2Id);
+        markOptionDisabled(spSel, p2Id, 'Parent 2 — cannot be Spouse');
+        getAncestorsSet(p2Id).forEach(ancId => {
+            blockedSpouses.add(ancId);
+            markOptionDisabled(spSel, ancId, 'Ancestor via Parent 2');
+        });
+    }
+
+    const errors = [];
+    if (newId && !/^[A-Za-z0-9_-]+$/.test(newId)) {
+        errors.push('Person ID can only contain letters, numbers, hyphens, and underscores.');
+    }
+    if (newId && state.people.some(p => p.id === newId)) {
+        errors.push(`Person ID '${newId}' already exists in the graph.`);
+    }
+    if (birthYear > 0 && deathYear > 0 && deathYear < birthYear) {
+        errors.push(`Death year (${deathYear}) cannot be before birth year (${birthYear}).`);
+    }
+    if (p1Id && p2Id && p1Id === p2Id) {
+        errors.push('Parent 1 and Parent 2 cannot be the same person.');
+    }
+    if (spId && (spId === p1Id || spId === p2Id)) {
+        errors.push(`A parent (${getPersonLabel(spId)}) cannot also be selected as the spouse.`);
+    } else if (spId && blockedSpouses.has(spId)) {
+        errors.push(`${getPersonLabel(spId)} is an ancestor of a selected parent and cannot be selected as the spouse.`);
+    }
+
+    const childLabel = document.getElementById('newName')?.value.trim() || newId || 'this new member';
+    if (p1Id) {
+        const tlErr = checkParentChildTimeline(getPersonById(p1Id), birthYear, childLabel);
+        if (tlErr) errors.push(tlErr);
+    }
+    if (p2Id) {
+        const tlErr = checkParentChildTimeline(getPersonById(p2Id), birthYear, childLabel);
+        if (tlErr) errors.push(tlErr);
+    }
+    if (spId) {
+        const spPerson = getPersonById(spId);
+        const pseudoChild = { name: childLabel, birth_year: birthYear, death_year: deathYear };
+        const spErr = checkSpouseTimeline(pseudoChild, spPerson);
+        if (spErr) errors.push(spErr);
+    }
+
+    if (warnBox) {
+        if (errors.length > 0) {
+            warnBox.innerText = `⛔ ${errors[0]}`;
+            warnBox.style.display = 'block';
+        } else {
+            warnBox.innerText = '';
+            warnBox.style.display = 'none';
+        }
+    }
+    if (submitBtn) {
+        submitBtn.disabled = errors.length > 0;
+    }
+    return errors.length === 0;
+}
+
 function openAddMemberModal() {
     // Generate next ID suggestion like P16
     let nextNum = state.people.length + 1;
@@ -1048,21 +1312,39 @@ function openAddMemberModal() {
     document.getElementById('newBirth').value = '';
     document.getElementById('newDeath').value = '';
     document.getElementById('newBio').value = '';
+    const p1 = document.getElementById('newParent1');
+    const p2 = document.getElementById('newParent2');
+    const sp = document.getElementById('newSpouse');
+    if (p1) p1.value = '';
+    if (p2) {
+        p2.value = '';
+        delete p2.dataset.autoFilled;
+    }
+    if (sp) sp.value = '';
+
     populatePersonDropdowns();
+    validateAddMemberSelection();
     openModal('addMemberModal');
 }
 
 async function handleAddMemberSubmit(e) {
     e.preventDefault();
+    if (!validateAddMemberSelection()) {
+        showToast('Please fix the validation issue before creating this member.', 'error');
+        return;
+    }
+
+    const deathVal = parseInt(document.getElementById('newDeath').value, 10) || 0;
     const payload = {
         id: document.getElementById('newId').value.trim(),
         name: document.getElementById('newName').value.trim(),
         gender: document.getElementById('newGender').value,
-        birth_year: parseInt(document.getElementById('newBirth').value) || 0,
-        death_year: parseInt(document.getElementById('newDeath').value) || 0,
-        is_living: parseInt(document.getElementById('newDeath').value) > 0 ? 0 : 1,
+        birth_year: parseInt(document.getElementById('newBirth').value, 10) || 0,
+        death_year: deathVal,
+        is_living: deathVal > 0 ? 0 : 1,
         bio: document.getElementById('newBio').value.trim(),
-        parent_id: document.getElementById('newParent').value,
+        parent_id: document.getElementById('newParent1').value,
+        parent2_id: document.getElementById('newParent2').value,
         spouse_id: document.getElementById('newSpouse').value
     };
 
@@ -1073,7 +1355,14 @@ async function handleAddMemberSubmit(e) {
             body: JSON.stringify(payload)
         });
         const data = await res.json();
-        if (!res.ok || !data.success) throw new Error(data.error || 'Failed to create person');
+        if (!res.ok || !data.success) {
+            const warnBox = document.getElementById('addMemberWarning');
+            if (warnBox) {
+                warnBox.innerText = `⛔ ${data.error || 'Failed to create person'}`;
+                warnBox.style.display = 'block';
+            }
+            throw new Error(data.error || 'Failed to create person');
+        }
 
         closeModal('addMemberModal');
         showToast(`Created family member: ${payload.name} (${payload.id})`, 'success');
@@ -1086,8 +1375,10 @@ async function handleAddMemberSubmit(e) {
 
 function initConnectValidation() {
     const selA = document.getElementById('connectPersonA');
+    const selA2 = document.getElementById('connectPersonA2');
     const selB = document.getElementById('connectPersonB');
     if (selA) selA.addEventListener('change', validateConnectSelection);
+    if (selA2) selA2.addEventListener('change', validateConnectSelection);
     if (selB) selB.addEventListener('change', validateConnectSelection);
     document.querySelectorAll('input[name="relType"]').forEach(radio => {
         radio.addEventListener('change', validateConnectSelection);
@@ -1120,98 +1411,235 @@ function findParentChildPath(startId, targetId) {
     return null;
 }
 
-function getPersonLabel(id) {
-    const p = state.people.find(x => x.id === id);
-    return p ? `${p.name} (${p.id})` : id;
-}
-
 function validateConnectSelection() {
     const warnBox = document.getElementById('connectWarning');
+    const submitBtn = document.getElementById('btnConnectSubmit');
     const selA = document.getElementById('connectPersonA');
+    const selA2 = document.getElementById('connectPersonA2');
     const selB = document.getElementById('connectPersonB');
     const relInput = document.querySelector('input[name="relType"]:checked');
     if (!warnBox || !selA || !selB || !relInput) return true;
 
     const relType = relInput.value;
     const aId = selA.value;
+    const a2Id = (relType === 'parent_child' && selA2) ? selA2.value : '';
     const bId = selB.value;
+
+    resetSelectOptionStates(selA);
+    resetSelectOptionStates(selA2);
+    resetSelectOptionStates(selB);
+
+    if (relType === 'parent_child' && selA2) {
+        if (aId) markOptionDisabled(selA2, aId, 'Selected as Parent 1');
+        if (bId) markOptionDisabled(selA2, bId, 'Selected as Child');
+        if (bId) {
+            getParentsOf(bId).forEach(pid => markOptionDisabled(selA2, pid, 'Already a Parent'));
+            getSpousesOf(bId).forEach(spId => markOptionDisabled(selA2, spId, 'Spouse of Child'));
+        }
+    }
+
+    if (relType === 'spouse' && aId) {
+        markOptionDisabled(selB, aId, 'Same Person');
+        getSpousesOf(aId).forEach(spId => markOptionDisabled(selB, spId, 'Already Spouse'));
+        state.people.forEach(p => {
+            if (p.id === aId) return;
+            if (findParentChildPath(p.id, aId)) {
+                markOptionDisabled(selB, p.id, 'Parent/Ancestor — cannot be Spouse');
+            } else if (findParentChildPath(aId, p.id)) {
+                markOptionDisabled(selB, p.id, 'Child/Descendant — cannot be Spouse');
+            } else if (shareParent(aId, p.id)) {
+                markOptionDisabled(selB, p.id, 'Sibling — cannot be Spouse');
+            }
+        });
+    }
 
     if (!aId || !bId) {
         warnBox.style.display = 'none';
         warnBox.innerText = '';
+        if (submitBtn) submitBtn.disabled = false;
         return true;
     }
 
-    if (aId === bId) {
-        warnBox.innerText = relType === 'parent_child'
-            ? `⚠ Self-link detected: ${getPersonLabel(aId)} cannot be their own parent and child.`
-            : `⚠ Self-link detected: ${getPersonLabel(aId)} cannot be connected as their own spouse.`;
-        warnBox.style.display = 'block';
-        return false;
-    }
+    const errors = [];
 
     if (relType === 'parent_child') {
-        const reachPath = findParentChildPath(bId, aId);
-        if (reachPath) {
-            warnBox.innerText = `⛔ Cycle detected: ${getPersonLabel(bId)} can already reach ${getPersonLabel(aId)} (${reachPath.join(' → ')}). Setting ${getPersonLabel(aId)} as parent of ${getPersonLabel(bId)} would create an ancestral loop.`;
-            warnBox.style.display = 'block';
-            return false;
+        if (aId === bId || (a2Id && a2Id === bId)) {
+            errors.push(`⚠ Self-link detected: ${getPersonLabel(bId)} cannot be their own parent and child.`);
         }
+        if (a2Id && aId === a2Id) {
+            errors.push('⛔ Parent 1 and Parent 2 cannot be the same person.');
+        }
+
+        const existingParents = getParentsOf(bId);
+        const parentsToAdd = a2Id ? [aId, a2Id] : [aId];
+
+        parentsToAdd.forEach(pid => {
+            if (!pid || pid === bId) return;
+            if (isParentOf(pid, bId)) {
+                errors.push(`⚠ Duplicate link: ${getPersonLabel(pid)} is already recorded as a parent of ${getPersonLabel(bId)}.`);
+            } else if (areSpouses(pid, bId)) {
+                errors.push(`⛔ Invalid relationship: ${getPersonLabel(pid)} and ${getPersonLabel(bId)} are already spouses. A spouse cannot be a parent.`);
+            } else if (shareParent(pid, bId)) {
+                errors.push(`⛔ Invalid relationship: ${getPersonLabel(pid)} and ${getPersonLabel(bId)} share a parent (siblings).`);
+            } else {
+                const reachPath = findParentChildPath(bId, pid);
+                if (reachPath) {
+                    errors.push(`⛔ Cycle detected: ${getPersonLabel(bId)} can already reach ${getPersonLabel(pid)} (${reachPath.join(' → ')}). Setting ${getPersonLabel(pid)} as parent of ${getPersonLabel(bId)} would create an ancestral loop.`);
+                }
+            }
+
+            const pObj = getPersonById(pid);
+            const cObj = getPersonById(bId);
+            if (pObj && cObj) {
+                const tlErr = checkParentChildTimeline(pObj, cObj.birth_year, getPersonLabel(bId));
+                if (tlErr) errors.push(`⛔ ${tlErr}`);
+            }
+        });
+
+        const newUniqueParents = parentsToAdd.filter((pid, idx) => pid && parentsToAdd.indexOf(pid) === idx && !isParentOf(pid, bId));
+        if (existingParents.length >= 2) {
+            const names = existingParents.map(getPersonLabel).join(' and ');
+            errors.push(`⛔ Maximum 2 parents allowed: ${getPersonLabel(bId)} already has 2 parents (${names}).`);
+        } else if (existingParents.length + newUniqueParents.length > 2) {
+            errors.push(`⛔ Too many parents: ${getPersonLabel(bId)} already has 1 parent (${getPersonLabel(existingParents[0])}), so you can only add 1 more parent.`);
+        }
+    } else {
+        if (aId === bId) {
+            errors.push(`⚠ Self-link detected: ${getPersonLabel(aId)} cannot be connected as their own spouse.`);
+        } else if (areSpouses(aId, bId)) {
+            errors.push(`⚠ Duplicate link: ${getPersonLabel(aId)} and ${getPersonLabel(bId)} are already recorded as spouses.`);
+        } else {
+            const pAtoB = findParentChildPath(aId, bId);
+            const pBtoA = findParentChildPath(bId, aId);
+            if (pAtoB) {
+                errors.push(`⛔ Invalid relationship: ${getPersonLabel(aId)} is an ancestor of ${getPersonLabel(bId)} (${pAtoB.join(' → ')}). A parent or ancestor cannot be a spouse.`);
+            } else if (pBtoA) {
+                errors.push(`⛔ Invalid relationship: ${getPersonLabel(bId)} is an ancestor of ${getPersonLabel(aId)} (${pBtoA.join(' → ')}). A parent or ancestor cannot be a spouse.`);
+            } else if (shareParent(aId, bId)) {
+                errors.push(`⛔ Invalid relationship: ${getPersonLabel(aId)} and ${getPersonLabel(bId)} share a parent (siblings) and cannot be linked as spouses.`);
+            } else {
+                const spTlErr = checkSpouseTimeline(getPersonById(aId), getPersonById(bId));
+                if (spTlErr) errors.push(`⛔ ${spTlErr}`);
+            }
+        }
+    }
+
+    if (errors.length > 0) {
+        warnBox.innerText = errors[0];
+        warnBox.style.display = 'block';
+        if (submitBtn) submitBtn.disabled = true;
+        return false;
     }
 
     warnBox.style.display = 'none';
     warnBox.innerText = '';
+    if (submitBtn) submitBtn.disabled = false;
     return true;
 }
 
 function openConnectModal() {
     populatePersonDropdowns();
     document.getElementById('connectWarning').style.display = 'none';
-    if (state.selectedPersonId) {
-        const selA = document.getElementById('connectPersonA');
-        if (selA) selA.value = state.selectedPersonId;
+    const selA = document.getElementById('connectPersonA');
+    const selA2 = document.getElementById('connectPersonA2');
+    const selB = document.getElementById('connectPersonB');
+
+    if (selA2) selA2.value = '';
+    if (selB) selB.value = '';
+    if (selA) {
+        selA.value = state.selectedPersonId || '';
     }
+
     updateConnectFormLabels();
     openModal('connectModal');
 }
 
 function updateConnectFormLabels() {
     const isParentChild = document.querySelector('input[name="relType"]:checked').value === 'parent_child';
-    document.getElementById('lblConnectA').innerText = isParentChild ? 'Parent (Progenitor)' : 'Person A';
+    document.getElementById('lblConnectA').innerText = isParentChild ? 'Parent 1 (Progenitor)' : 'Person A';
     document.getElementById('lblConnectB').innerText = isParentChild ? 'Child (Descendant)' : 'Person B';
+    const p2Group = document.getElementById('connectParent2Group');
+    const selA2 = document.getElementById('connectPersonA2');
+    if (p2Group) p2Group.style.display = isParentChild ? 'block' : 'none';
+    if (!isParentChild && selA2) selA2.value = '';
     validateConnectSelection();
 }
 
 async function handleConnectSubmit(e) {
     e.preventDefault();
+    if (!validateConnectSelection()) {
+        showToast('Please resolve the relationship validation warning first.', 'error');
+        return;
+    }
+
     const relType = document.querySelector('input[name="relType"]:checked').value;
     const aId = document.getElementById('connectPersonA').value;
+    const a2Id = (relType === 'parent_child' && document.getElementById('connectPersonA2'))
+        ? document.getElementById('connectPersonA2').value
+        : '';
     const bId = document.getElementById('connectPersonB').value;
 
-    const payload = {
-        type: relType,
-        parent_id: aId,
-        child_id: bId,
-        person_a: aId,
-        person_b: bId
-    };
+    const requests = [];
+    if (relType === 'parent_child') {
+        requests.push({ type: 'parent_child', parent_id: aId, child_id: bId });
+        if (a2Id) {
+            requests.push({ type: 'parent_child', parent_id: a2Id, child_id: bId });
+        }
+    } else {
+        requests.push({ type: 'spouse', person_a: aId, person_b: bId });
+    }
+
+    try {
+        for (const payload of requests) {
+            const res = await fetch(`${API_BASE}/api/relationship`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) {
+                const warnBox = document.getElementById('connectWarning');
+                warnBox.innerText = `⛔ Validation Error: ${data.error}`;
+                warnBox.style.display = 'block';
+                await loadAllData();
+                throw new Error(data.error);
+            }
+        }
+
+        closeModal('connectModal');
+        showToast(
+            requests.length > 1
+                ? 'Both parents successfully connected to child in C graph!'
+                : 'Relationship successfully connected in C graph!',
+            'success'
+        );
+        await loadAllData();
+        if (state.selectedPersonId) selectPerson(state.selectedPersonId);
+    } catch (err) {
+        showToast(err.message, 'error');
+    }
+}
+
+async function unlinkRelationship(relType, idA, idB) {
+    const label = relType === 'spouse'
+        ? `Remove spouse link between ${getPersonLabel(idA)} and ${getPersonLabel(idB)}?`
+        : `Remove parent-child link (${getPersonLabel(idA)} → ${getPersonLabel(idB)})?`;
+    if (!confirm(label)) return;
+
+    const payload = relType === 'spouse'
+        ? { type: 'spouse', person_a: idA, person_b: idB }
+        : { type: 'parent_child', parent_id: idA, child_id: idB };
 
     try {
         const res = await fetch(`${API_BASE}/api/relationship`, {
-            method: 'POST',
+            method: 'DELETE',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
         });
         const data = await res.json();
-        if (!res.ok || !data.success) {
-            const warnBox = document.getElementById('connectWarning');
-            warnBox.innerText = `⛔ Validation Error: ${data.error}`;
-            warnBox.style.display = 'block';
-            throw new Error(data.error);
-        }
+        if (!res.ok || !data.success) throw new Error(data.error || 'Failed to remove relationship');
 
-        closeModal('connectModal');
-        showToast('Relationship successfully connected in C graph!', 'success');
+        showToast('Relationship removed and generations recalculated.', 'success');
         await loadAllData();
         if (state.selectedPersonId) selectPerson(state.selectedPersonId);
     } catch (err) {
@@ -1231,6 +1659,11 @@ function openEditSelectedModal() {
     document.getElementById('editBirth').value = p.birth_year || '';
     document.getElementById('editDeath').value = p.death_year || '';
     document.getElementById('editBio').value = p.bio || '';
+    const warnBox = document.getElementById('editMemberWarning');
+    if (warnBox) {
+        warnBox.innerText = '';
+        warnBox.style.display = 'none';
+    }
 
     openModal('editMemberModal');
 }
@@ -1238,13 +1671,27 @@ function openEditSelectedModal() {
 async function handleEditMemberSubmit(e) {
     e.preventDefault();
     const id = document.getElementById('editId').value;
+    const birthYear = parseInt(document.getElementById('editBirth').value, 10) || 0;
+    const deathYear = parseInt(document.getElementById('editDeath').value, 10) || 0;
+    const warnBox = document.getElementById('editMemberWarning');
+
+    if (birthYear > 0 && deathYear > 0 && deathYear < birthYear) {
+        const msg = `Death year (${deathYear}) cannot be before birth year (${birthYear}).`;
+        if (warnBox) {
+            warnBox.innerText = `⛔ ${msg}`;
+            warnBox.style.display = 'block';
+        }
+        showToast(msg, 'error');
+        return;
+    }
+
     const payload = {
         id: id,
         name: document.getElementById('editName').value.trim(),
         gender: document.getElementById('editGender').value,
-        birth_year: parseInt(document.getElementById('editBirth').value) || 0,
-        death_year: parseInt(document.getElementById('editDeath').value) || 0,
-        is_living: parseInt(document.getElementById('editDeath').value) > 0 ? 0 : 1,
+        birth_year: birthYear,
+        death_year: deathYear,
+        is_living: deathYear > 0 ? 0 : 1,
         bio: document.getElementById('editBio').value.trim()
     };
 
@@ -1255,7 +1702,13 @@ async function handleEditMemberSubmit(e) {
             body: JSON.stringify(payload)
         });
         const data = await res.json();
-        if (!res.ok || !data.success) throw new Error(data.error || 'Failed to update');
+        if (!res.ok || !data.success) {
+            if (warnBox) {
+                warnBox.innerText = `⛔ ${data.error || 'Failed to update'}`;
+                warnBox.style.display = 'block';
+            }
+            throw new Error(data.error || 'Failed to update');
+        }
 
         closeModal('editMemberModal');
         showToast('Member details updated.', 'success');
@@ -1443,5 +1896,10 @@ function showToast(msg, type = 'info') {
 
 function escapeHtml(text) {
     if (!text) return '';
-    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function escapeJsArg(text) {
+    if (!text) return '';
+    return String(text).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
