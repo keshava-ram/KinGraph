@@ -1,6 +1,8 @@
 *.o
 *.exe
 *.zip
-code/KinGraph/kingraph_server
-code/KinGraph/kingraph_test
-/tmp/
+.DS_Store
+**/.DS_Store
+KinGraph/kingraph_server
+KinGraph/kingraph_test
+VIVA_AND_EDGE_CASES.md
