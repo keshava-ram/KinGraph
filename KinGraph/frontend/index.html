@@ -4,6 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>KinGraph — Family Graph & Kinship Studio</title>
+    <link rel="icon" type="image/svg+xml" href="favicon.svg">
+    <link rel="apple-touch-icon" href="favicon.svg">
     <link rel="stylesheet" href="style.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -213,6 +215,9 @@
                             <svg class="btn-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
                             <span>Reset Sample</span>
                         </button>
+                        <button class="btn btn-danger btn-sm" id="btnStartBlank" onclick="clearFamilyGraph()" title="Clear graph in memory to start building from scratch">
+                            <span>Start Blank</span>
+                        </button>
                         <button class="btn btn-primary btn-sm" onclick="openAddMemberModal()">
                             <svg class="btn-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
                             <span>Add Member</span>
@@ -256,6 +261,24 @@
                         <div class="stat-data">
                             <span class="stat-value" id="statSpouses">--</span>
                             <span class="stat-label">Partner Unions</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Family Clusters Breakdown Card -->
+                <div class="card clusters-card" id="clustersCard">
+                    <div class="card-header">
+                        <div class="flex-between">
+                            <div>
+                                <h3 class="card-title">Family Clusters (Connected Components)</h3>
+                                <p class="card-desc">Parallel, unconnected families detected via undirected BFS across parent, child, and spouse edges.</p>
+                            </div>
+                            <span class="badge badge-info" id="clusterCountBadge">0 Clusters</span>
+                        </div>
+                    </div>
+                    <div class="card-body">
+                        <div class="cluster-chip-list" id="clustersList">
+                            <span class="text-muted">Loading clusters from C backend...</span>
                         </div>
                     </div>
                 </div>
@@ -357,6 +380,9 @@
                         </div>
                         <div class="toolbar-divider"></div>
                         <div class="toolbar-group">
+                            <select id="treeClusterFilter" class="toolbar-select" onchange="onClusterFilterChange(this.value)" title="Filter tree view by family cluster" aria-label="Filter tree by family cluster">
+                                <option value="all">All Clusters</option>
+                            </select>
                             <button class="tool-btn" id="btnExportSvg" onclick="exportTreeSvg()" title="Download Tree as Standalone SVG">
                                 Export SVG
                             </button>
@@ -777,11 +803,11 @@
                     </div>
                     <div class="form-group flex-1">
                         <label for="newBirth">Birth Year</label>
-                        <input type="number" id="newBirth" placeholder="e.g. 1999" min="1500" max="2030">
+                        <input type="number" id="newBirth" placeholder="e.g. 1999" min="1000" max="2030">
                     </div>
                     <div class="form-group flex-1">
                         <label for="newDeath">Death Year</label>
-                        <input type="number" id="newDeath" placeholder="0 if living" min="1500" max="2030">
+                        <input type="number" id="newDeath" placeholder="0 if living" min="1000" max="2030">
                     </div>
                 </div>
 
@@ -796,6 +822,7 @@
                         <select id="newParent1" class="form-select">
                             <option value="">-- No Parent 1 --</option>
                         </select>
+                        <button type="button" class="inline-helper-btn mt-helper" onclick="createUnknownParentPlaceholder('newParent1')" title="Create a placeholder parent (UNK-XX) when the parent's name is unknown">+ Unknown Parent</button>
                     </div>
                     <div class="form-group flex-1">
                         <label for="newParent2">Parent 2 (Optional)</label>
@@ -850,6 +877,7 @@
                         <select id="connectPersonA" class="form-select" required>
                             <option value="">-- Select Person --</option>
                         </select>
+                        <button type="button" class="inline-helper-btn mt-helper" id="btnConnectUnknownParent" onclick="createUnknownParentPlaceholder('connectPersonA')" title="Create a placeholder parent (UNK-XX) when the parent's name is unknown">+ Unknown Parent</button>
                     </div>
                     <div class="form-group flex-1" id="connectParent2Group">
                         <label for="connectPersonA2">Parent 2 (Optional)</label>

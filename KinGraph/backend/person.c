@@ -4,6 +4,36 @@
 #include <string.h>
 #include <ctype.h>
 
+void person_normalize_id(const char *src, char *dst, size_t dst_len) {
+    if (!dst || dst_len == 0) return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t i = 0;
+    while (src[i] != '\0' && i < dst_len - 1) {
+        dst[i] = (char)toupper((unsigned char)src[i]);
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static bool is_blank_string(const char *s) {
+    if (!s) return true;
+    for (size_t i = 0; s[i] != '\0'; i++) {
+        if (!isspace((unsigned char)s[i])) return false;
+    }
+    return true;
+}
+
+static bool has_storage_delimiter(const char *s) {
+    if (!s) return false;
+    for (size_t i = 0; s[i] != '\0'; i++) {
+        if (s[i] == '|' || s[i] == '\n' || s[i] == '\r') return true;
+    }
+    return false;
+}
+
 Person* person_create(const char *id, const char *name, const char *gender, 
                       int birth_year, int death_year, int is_living, const char *bio) {
     if (!id || strlen(id) == 0 || !name || strlen(name) == 0) {
@@ -14,12 +44,12 @@ Person* person_create(const char *id, const char *name, const char *gender,
     if (!p) return NULL;
 
     memset(p, 0, sizeof(Person));
-    strncpy(p->id, id, MAX_ID_LEN - 1);
+    person_normalize_id(id, p->id, MAX_ID_LEN);
     strncpy(p->name, name, MAX_NAME_LEN - 1);
     strncpy(p->gender, (gender && strlen(gender) > 0) ? gender : "Unknown", MAX_GENDER_LEN - 1);
     p->birth_year = birth_year;
     p->death_year = death_year;
-    p->is_living = is_living;
+    p->is_living = (death_year > 0) ? 0 : is_living;
     if (bio) {
         strncpy(p->bio, bio, MAX_BIO_LEN - 1);
     }
@@ -53,14 +83,26 @@ bool person_validate(const Person *p, char *error_msg, size_t error_msg_len) {
     }
     // Check ID contains only alphanumeric, dash, or underscore
     for (size_t i = 0; i < strlen(p->id); i++) {
-        char ch = p->id[i];
+        unsigned char ch = (unsigned char)p->id[i];
         if (!isalnum(ch) && ch != '_' && ch != '-') {
             if (error_msg) snprintf(error_msg, error_msg_len, "Person ID can only contain alphanumeric characters, hyphens, and underscores.");
             return false;
         }
     }
-    if (strlen(p->name) == 0) {
-        if (error_msg) snprintf(error_msg, error_msg_len, "Person Name cannot be empty.");
+    if (is_blank_string(p->name)) {
+        if (error_msg) snprintf(error_msg, error_msg_len, "Person Name cannot be empty or whitespace.");
+        return false;
+    }
+    if (has_storage_delimiter(p->name) || has_storage_delimiter(p->bio)) {
+        if (error_msg) snprintf(error_msg, error_msg_len, "Name and bio cannot contain '|' or newline characters.");
+        return false;
+    }
+    if (p->birth_year != 0 && (p->birth_year < 1000 || p->birth_year > 2030)) {
+        if (error_msg) snprintf(error_msg, error_msg_len, "Birth year (%d) must be 0 (unknown) or between 1000 and 2030.", p->birth_year);
+        return false;
+    }
+    if (p->death_year != 0 && (p->death_year < 1000 || p->death_year > 2030)) {
+        if (error_msg) snprintf(error_msg, error_msg_len, "Death year (%d) must be 0 (unknown/living) or between 1000 and 2030.", p->death_year);
         return false;
     }
     if (p->birth_year > 0 && p->death_year > 0 && p->death_year < p->birth_year) {
@@ -108,6 +150,9 @@ Person* person_from_json(const cJSON *json) {
         is_living = cJSON_IsTrue(j_living) ? 1 : 0;
     } else if (cJSON_IsNumber(j_living)) {
         is_living = j_living->valueint ? 1 : 0;
+    }
+    if (death_year > 0) {
+        is_living = 0;
     }
     const char *bio = (cJSON_IsString(j_bio) && j_bio->valuestring) ? j_bio->valuestring : "";
 

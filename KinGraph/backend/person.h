@@ -25,6 +25,11 @@ typedef struct Person {
 } Person;
 
 /**
+ * Normalizes a person ID to uppercase ASCII so lookups like "p01" match "P01".
+ */
+void person_normalize_id(const char *src, char *dst, size_t dst_len);
+
+/**
  * Creates a dynamically allocated Person.
  */
 Person* person_create(const char *id, const char *name, const char *gender, 

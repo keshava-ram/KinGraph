@@ -42,9 +42,22 @@ cJSON* algo_find_relationship_path(const FamilyGraph *graph, const char *id_a, c
 
 /**
  * Classifies the exact biological or legal relationship between two individuals.
- * Returns cJSON object with relationship name, common ancestors, kinship degree, and path.
+ * Returns cJSON object with relationship name, common ancestors, and kinship degree.
  */
 cJSON* algo_classify_relationship(const FamilyGraph *graph, const char *id_a, const char *id_b);
+
+/**
+ * Classifies the relationship and optionally attaches the BFS shortest "path"
+ * array in a single traversal (avoids running BFS twice in HTTP endpoints).
+ */
+cJSON* algo_classify_relationship_with_path(const FamilyGraph *graph, const char *id_a,
+                                            const char *id_b, bool include_path);
+
+/**
+ * Discovers disconnected family clusters (connected components) via undirected BFS
+ * across parents, children, and spouses.
+ */
+cJSON* algo_get_components_json(const FamilyGraph *graph);
 
 /**
  * Validates whether adding a directed parent-child edge (parent_id -> child_id)

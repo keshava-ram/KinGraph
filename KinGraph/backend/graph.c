@@ -99,6 +99,9 @@ bool graph_add_person(FamilyGraph *graph, Person *person, char *err_msg, size_t 
         return false;
     }
 
+    // Normalize ID to uppercase before lookup/insert
+    person_normalize_id(person->id, person->id, MAX_ID_LEN);
+
     // Check duplicate ID
     if (hashmap_contains(graph->vertex_map, person->id)) {
         if (err_msg) snprintf(err_msg, err_len, "Person with ID '%s' already exists in the graph.", person->id);
@@ -131,7 +134,9 @@ bool graph_add_person(FamilyGraph *graph, Person *person, char *err_msg, size_t 
 
 GraphVertex* graph_get_vertex(const FamilyGraph *graph, const char *person_id) {
     if (!graph || !person_id) return NULL;
-    return (GraphVertex*)hashmap_get(graph->vertex_map, person_id);
+    char norm_id[MAX_ID_LEN];
+    person_normalize_id(person_id, norm_id, sizeof(norm_id));
+    return (GraphVertex*)hashmap_get(graph->vertex_map, norm_id);
 }
 
 Person* graph_get_person(const FamilyGraph *graph, const char *person_id) {
@@ -246,9 +251,12 @@ bool graph_remove_person(FamilyGraph *graph, const char *person_id, char *err_ms
         return false;
     }
 
-    GraphVertex *target_v = graph_get_vertex(graph, person_id);
+    char norm_id[MAX_ID_LEN];
+    person_normalize_id(person_id, norm_id, sizeof(norm_id));
+
+    GraphVertex *target_v = graph_get_vertex(graph, norm_id);
     if (!target_v) {
-        if (err_msg) snprintf(err_msg, err_len, "Person with ID '%s' not found in graph.", person_id);
+        if (err_msg) snprintf(err_msg, err_len, "Person with ID '%s' not found in graph.", norm_id);
         return false;
     }
 
@@ -257,7 +265,7 @@ bool graph_remove_person(FamilyGraph *graph, const char *person_id, char *err_ms
     while (p_edge) {
         GraphVertex *parent_v = p_edge->target;
         if (parent_v) {
-            if (edge_list_remove(&parent_v->children, person_id)) {
+            if (edge_list_remove(&parent_v->children, norm_id)) {
                 parent_v->out_degree--;
                 if (graph->edge_count_parent_child > 0) graph->edge_count_parent_child--;
             }
@@ -270,7 +278,7 @@ bool graph_remove_person(FamilyGraph *graph, const char *person_id, char *err_ms
     while (c_edge) {
         GraphVertex *child_v = c_edge->target;
         if (child_v) {
-            if (edge_list_remove(&child_v->parents, person_id)) {
+            if (edge_list_remove(&child_v->parents, norm_id)) {
                 child_v->in_degree--;
                 if (graph->edge_count_parent_child > 0) graph->edge_count_parent_child--;
             }
@@ -283,7 +291,7 @@ bool graph_remove_person(FamilyGraph *graph, const char *person_id, char *err_ms
     while (sp_edge) {
         GraphVertex *sp_v = sp_edge->target;
         if (sp_v) {
-            if (edge_list_remove(&sp_v->spouses, person_id)) {
+            if (edge_list_remove(&sp_v->spouses, norm_id)) {
                 if (graph->edge_count_spouse > 0) graph->edge_count_spouse--;
             }
         }
@@ -307,7 +315,7 @@ bool graph_remove_person(FamilyGraph *graph, const char *person_id, char *err_ms
     }
 
     // 5. Remove from hash table
-    hashmap_remove(graph->vertex_map, person_id);
+    hashmap_remove(graph->vertex_map, norm_id);
 
     // 6. Free memory for the vertex and edges
     edge_list_free(target_v->children);
@@ -333,6 +341,21 @@ static bool share_parent(const GraphVertex *va, const GraphVertex *vb) {
             return true;
         }
         pa = pa->next;
+    }
+    return false;
+}
+
+/**
+ * Checks whether two vertices share at least one common child (co-parents).
+ */
+static bool share_child(const GraphVertex *va, const GraphVertex *vb) {
+    if (!va || !vb) return false;
+    Edge *ca = va->children;
+    while (ca) {
+        if (edge_list_contains(vb->children, ca->target_id)) {
+            return true;
+        }
+        ca = ca->next;
     }
     return false;
 }
@@ -397,6 +420,13 @@ bool graph_add_parent_child(FamilyGraph *graph, const char *parent_id, const cha
         return false;
     }
 
+    char norm_parent[MAX_ID_LEN];
+    char norm_child[MAX_ID_LEN];
+    person_normalize_id(parent_id, norm_parent, sizeof(norm_parent));
+    person_normalize_id(child_id, norm_child, sizeof(norm_child));
+    parent_id = norm_parent;
+    child_id = norm_child;
+
     if (strcmp(parent_id, child_id) == 0) {
         if (err_msg) snprintf(err_msg, err_len, "An individual cannot be their own parent.");
         return false;
@@ -426,10 +456,49 @@ bool graph_add_parent_child(FamilyGraph *graph, const char *parent_id, const cha
         return false;
     }
 
+    // Co-parents (sharing a common child) cannot be parent and child
+    if (share_child(p_v, c_v)) {
+        if (err_msg) snprintf(err_msg, err_len, "Invalid relationship: '%s' and '%s' share a common child (co-parents) and cannot be parent and child.", parent_id, child_id);
+        return false;
+    }
+
     // Siblings cannot be parent and child
     if (share_parent(p_v, c_v)) {
         if (err_msg) snprintf(err_msg, err_len, "Invalid relationship: '%s' and '%s' share a parent (siblings).", parent_id, child_id);
         return false;
+    }
+
+    // Marriage-before-parents loophole: existing child of p_v cannot already be spouse of child_id
+    Edge *existing_c = p_v->children;
+    while (existing_c) {
+        if (existing_c->target && graph_has_spouse(existing_c->target, child_id)) {
+            if (err_msg) snprintf(err_msg, err_len, "Invalid relationship: '%s' is already recorded as spouse of '%s' (another child of '%s'). Siblings cannot be spouses.",
+                                  child_id, existing_c->target_id, parent_id);
+            return false;
+        }
+        existing_c = existing_c->next;
+    }
+
+    // Two-parent cross-family check: candidate parent cannot be a sibling, ancestor, or descendant of the child's existing parent
+    Edge *existing_p = c_v->parents;
+    while (existing_p) {
+        GraphVertex *ep_v = existing_p->target;
+        if (ep_v && ep_v->person) {
+            if (share_parent(p_v, ep_v)) {
+                if (err_msg) snprintf(err_msg, err_len,
+                    "Invalid relationship: '%s' and '%s' (existing parent of '%s') share a parent (siblings) and cannot be co-parents.",
+                    parent_id, ep_v->person->id, child_id);
+                return false;
+            }
+            if (is_reachable_parent_to_child(graph, parent_id, ep_v->person->id) ||
+                is_reachable_parent_to_child(graph, ep_v->person->id, parent_id)) {
+                if (err_msg) snprintf(err_msg, err_len,
+                    "Invalid relationship: '%s' and '%s' (existing parent of '%s') are in a direct ancestor-descendant line and cannot be co-parents.",
+                    parent_id, ep_v->person->id, child_id);
+                return false;
+            }
+        }
+        existing_p = existing_p->next;
     }
 
     // Cycle detection: Can parent_id be reached from child_id?
@@ -494,6 +563,13 @@ bool graph_remove_parent_child(FamilyGraph *graph, const char *parent_id, const 
         return false;
     }
 
+    char norm_parent[MAX_ID_LEN];
+    char norm_child[MAX_ID_LEN];
+    person_normalize_id(parent_id, norm_parent, sizeof(norm_parent));
+    person_normalize_id(child_id, norm_child, sizeof(norm_child));
+    parent_id = norm_parent;
+    child_id = norm_child;
+
     GraphVertex *p_v = graph_get_vertex(graph, parent_id);
     GraphVertex *c_v = graph_get_vertex(graph, child_id);
 
@@ -523,6 +599,13 @@ bool graph_add_spouse(FamilyGraph *graph, const char *person_a, const char *pers
         if (err_msg) snprintf(err_msg, err_len, "Invalid parameters.");
         return false;
     }
+
+    char norm_a[MAX_ID_LEN];
+    char norm_b[MAX_ID_LEN];
+    person_normalize_id(person_a, norm_a, sizeof(norm_a));
+    person_normalize_id(person_b, norm_b, sizeof(norm_b));
+    person_a = norm_a;
+    person_b = norm_b;
 
     if (strcmp(person_a, person_b) == 0) {
         if (err_msg) snprintf(err_msg, err_len, "An individual cannot be their own spouse.");
@@ -600,6 +683,13 @@ bool graph_remove_spouse(FamilyGraph *graph, const char *person_a, const char *p
         return false;
     }
 
+    char norm_a[MAX_ID_LEN];
+    char norm_b[MAX_ID_LEN];
+    person_normalize_id(person_a, norm_a, sizeof(norm_a));
+    person_normalize_id(person_b, norm_b, sizeof(norm_b));
+    person_a = norm_a;
+    person_b = norm_b;
+
     GraphVertex *va = graph_get_vertex(graph, person_a);
     GraphVertex *vb = graph_get_vertex(graph, person_b);
 
@@ -621,15 +711,24 @@ bool graph_remove_spouse(FamilyGraph *graph, const char *person_a, const char *p
 }
 
 bool graph_has_child(const GraphVertex *parent_v, const char *child_id) {
-    return parent_v ? edge_list_contains(parent_v->children, child_id) : false;
+    if (!parent_v || !child_id) return false;
+    char norm_id[MAX_ID_LEN];
+    person_normalize_id(child_id, norm_id, sizeof(norm_id));
+    return edge_list_contains(parent_v->children, norm_id);
 }
 
 bool graph_has_parent(const GraphVertex *child_v, const char *parent_id) {
-    return child_v ? edge_list_contains(child_v->parents, parent_id) : false;
+    if (!child_v || !parent_id) return false;
+    char norm_id[MAX_ID_LEN];
+    person_normalize_id(parent_id, norm_id, sizeof(norm_id));
+    return edge_list_contains(child_v->parents, norm_id);
 }
 
 bool graph_has_spouse(const GraphVertex *v, const char *spouse_id) {
-    return v ? edge_list_contains(v->spouses, spouse_id) : false;
+    if (!v || !spouse_id) return false;
+    char norm_id[MAX_ID_LEN];
+    person_normalize_id(spouse_id, norm_id, sizeof(norm_id));
+    return edge_list_contains(v->spouses, norm_id);
 }
 
 cJSON* graph_to_json(const FamilyGraph *graph) {

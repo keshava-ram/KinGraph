@@ -3,6 +3,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 static void trim_newline(char *str) {
     if (!str) return;
@@ -11,6 +15,22 @@ static void trim_newline(char *str) {
         str[len - 1] = '\0';
         len--;
     }
+}
+
+/**
+ * Splits a pipe-delimited line while preserving empty fields (e.g., "a||b").
+ */
+static char* next_pipe_field(char **cursor) {
+    if (!cursor || !*cursor) return NULL;
+    char *start = *cursor;
+    char *sep = strchr(start, '|');
+    if (sep) {
+        *sep = '\0';
+        *cursor = sep + 1;
+    } else {
+        *cursor = NULL;
+    }
+    return start;
 }
 
 #include <sys/stat.h>
@@ -30,24 +50,37 @@ static void resolve_path(const char *override_path, const char *filename, char *
     }
 }
 
+static bool atomic_replace_file(const char *tmp_path, const char *dest_path) {
+#ifdef _WIN32
+    return MoveFileExA(tmp_path, dest_path, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return rename(tmp_path, dest_path) == 0;
+#endif
+}
+
 bool storage_save(const FamilyGraph *graph, const char *people_file, const char *rel_file) {
     if (!graph) return false;
 
     char p_path[512];
     char r_path[512];
+    char p_tmp[520];
+    char r_tmp[520];
     resolve_path(people_file, "people.dat", p_path, sizeof(p_path));
     resolve_path(rel_file, "relationships.dat", r_path, sizeof(r_path));
+    snprintf(p_tmp, sizeof(p_tmp), "%s.tmp", p_path);
+    snprintf(r_tmp, sizeof(r_tmp), "%s.tmp", r_path);
 
-    FILE *fp_p = fopen(p_path, "w");
+    FILE *fp_p = fopen(p_tmp, "w");
     if (!fp_p) {
-        perror("Failed to open people file for saving");
+        perror("Failed to open temp people file for saving");
         return false;
     }
 
-    FILE *fp_r = fopen(r_path, "w");
+    FILE *fp_r = fopen(r_tmp, "w");
     if (!fp_r) {
-        perror("Failed to open relationships file for saving");
+        perror("Failed to open temp relationships file for saving");
         fclose(fp_p);
+        remove(p_tmp);
         return false;
     }
 
@@ -66,7 +99,8 @@ bool storage_save(const FamilyGraph *graph, const char *people_file, const char 
         }
         v = v->next;
     }
-    fclose(fp_p);
+    bool p_err = ferror(fp_p) != 0;
+    if (fclose(fp_p) != 0) p_err = true;
 
     // Save relationships
     v = graph->vertices_head;
@@ -89,7 +123,24 @@ bool storage_save(const FamilyGraph *graph, const char *people_file, const char 
 
         v = v->next;
     }
-    fclose(fp_r);
+    bool r_err = ferror(fp_r) != 0;
+    if (fclose(fp_r) != 0) r_err = true;
+
+    if (p_err || r_err) {
+        remove(p_tmp);
+        remove(r_tmp);
+        return false;
+    }
+
+    if (!atomic_replace_file(p_tmp, p_path)) {
+        remove(p_tmp);
+        remove(r_tmp);
+        return false;
+    }
+    if (!atomic_replace_file(r_tmp, r_path)) {
+        remove(r_tmp);
+        return false;
+    }
 
     return true;
 }
@@ -131,31 +182,41 @@ bool storage_load(FamilyGraph *graph, const char *people_file, const char *rel_f
         int is_living = 1;
         char bio[MAX_BIO_LEN] = {0};
 
-        char *token = strtok(line, "|");
-        if (token) strncpy(id, token, sizeof(id) - 1);
+        char *cursor = line;
+        char *field = next_pipe_field(&cursor);
+        if (field) strncpy(id, field, sizeof(id) - 1);
 
-        token = strtok(NULL, "|");
-        if (token) strncpy(name, token, sizeof(name) - 1);
+        field = next_pipe_field(&cursor);
+        if (field) strncpy(name, field, sizeof(name) - 1);
 
-        token = strtok(NULL, "|");
-        if (token) strncpy(gender, token, sizeof(gender) - 1);
+        field = next_pipe_field(&cursor);
+        if (field && strlen(field) > 0) strncpy(gender, field, sizeof(gender) - 1);
 
-        token = strtok(NULL, "|");
-        if (token) birth_year = atoi(token);
+        field = next_pipe_field(&cursor);
+        if (field && strlen(field) > 0) birth_year = atoi(field);
 
-        token = strtok(NULL, "|");
-        if (token) death_year = atoi(token);
+        field = next_pipe_field(&cursor);
+        if (field && strlen(field) > 0) death_year = atoi(field);
 
-        token = strtok(NULL, "|");
-        if (token) is_living = atoi(token);
+        field = next_pipe_field(&cursor);
+        if (field && strlen(field) > 0) is_living = atoi(field);
 
-        token = strtok(NULL, "|");
-        if (token) strncpy(bio, token, sizeof(bio) - 1);
+        // Bio may be the final field; take remaining content if present
+        if (cursor) {
+            strncpy(bio, cursor, sizeof(bio) - 1);
+        }
 
         if (strlen(id) > 0 && strlen(name) > 0) {
             Person *p = person_create(id, name, gender, birth_year, death_year, is_living, bio);
             if (p) {
-                graph_add_person(graph, p, NULL, 0);
+                char val_err[128] = {0};
+                if (person_validate(p, val_err, sizeof(val_err))) {
+                    if (!graph_add_person(graph, p, NULL, 0)) {
+                        person_free(p);
+                    }
+                } else {
+                    person_free(p);
+                }
             }
         }
     }
@@ -170,14 +231,15 @@ bool storage_load(FamilyGraph *graph, const char *people_file, const char *rel_f
         char id_a[MAX_ID_LEN] = {0};
         char id_b[MAX_ID_LEN] = {0};
 
-        char *token = strtok(line, "|");
-        if (token) strncpy(type, token, sizeof(type) - 1);
+        char *cursor = line;
+        char *field = next_pipe_field(&cursor);
+        if (field) strncpy(type, field, sizeof(type) - 1);
 
-        token = strtok(NULL, "|");
-        if (token) strncpy(id_a, token, sizeof(id_a) - 1);
+        field = next_pipe_field(&cursor);
+        if (field) strncpy(id_a, field, sizeof(id_a) - 1);
 
-        token = strtok(NULL, "|");
-        if (token) strncpy(id_b, token, sizeof(id_b) - 1);
+        field = next_pipe_field(&cursor);
+        if (field) strncpy(id_b, field, sizeof(id_b) - 1);
 
         if (strcmp(type, "PARENT_CHILD") == 0) {
             graph_add_parent_child(graph, id_a, id_b, NULL, 0);
@@ -247,7 +309,4 @@ void storage_load_sample_dataset(FamilyGraph *graph) {
     graph_add_parent_child(graph, "P15", "P14", NULL, 0);
 
     algo_compute_generations(graph);
-
-    // Persist to files as well
-    storage_save(graph, NULL, NULL);
 }

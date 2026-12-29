@@ -320,6 +320,213 @@ void test_persistence(void) {
     remove(test_r_file);
 }
 
+void test_phase1_and_phase2_fixes(void) {
+    printf("\n--- Test Suite 9: Phase 1 Bug Fixes & Phase 2 Family Clusters ---\n");
+    char err[256] = {0};
+
+    // 1. HashMap update does NOT inflate collision count
+    HashMap *hm = hashmap_create(127);
+    int val1 = 10, val2 = 20;
+    hashmap_put(hm, "K01", &val1);
+    hashmap_put(hm, "K01", &val2);
+    size_t t_keys = 0, t_col = 0, t_max = 0;
+    double t_lf = 0.0;
+    hashmap_get_stats(hm, &t_keys, &t_col, &t_max, &t_lf);
+    TEST_ASSERT(t_keys == 1 && t_col == 0, "HashMap update on lone bucket does not count as collision");
+    hashmap_destroy(hm, false);
+
+    // 2. Person validation: whitespace name, delimiter chars, year bounds, death_year forces is_living=0
+    Person *ws_p = person_create("V01", "   \t  ", "Unknown", 1990, 0, 1, "");
+    TEST_ASSERT(ws_p != NULL && !person_validate(ws_p, err, sizeof(err)), "Reject whitespace-only name");
+    person_free(ws_p);
+
+    Person *pipe_p = person_create("V02", "Bad|Name", "Male", 1990, 0, 1, "");
+    TEST_ASSERT(pipe_p != NULL && !person_validate(pipe_p, err, sizeof(err)), "Reject '|' delimiter in name");
+    person_free(pipe_p);
+
+    Person *bio_nl = person_create("V03", "Valid Name", "Male", 1990, 0, 1, "Line1\nLine2");
+    TEST_ASSERT(bio_nl != NULL && !person_validate(bio_nl, err, sizeof(err)), "Reject newline in bio");
+    person_free(bio_nl);
+
+    Person *bad_yr = person_create("V04", "Ancient Person", "Male", 500, 0, 1, "");
+    TEST_ASSERT(bad_yr != NULL && !person_validate(bad_yr, err, sizeof(err)), "Reject birth_year outside 1000..2030");
+    person_free(bad_yr);
+
+    Person *dead_flag = person_create("v05", "Deceased Person", "Female", 1950, 2020, 1, "");
+    TEST_ASSERT(dead_flag != NULL && dead_flag->is_living == 0, "death_year > 0 forces is_living = 0");
+    TEST_ASSERT(strcmp(dead_flag->id, "V05") == 0, "ID auto-normalized to uppercase (v05 -> V05)");
+    person_free(dead_flag);
+
+    // 3. Uppercase lookup & duplicate protection, marriage-before-parents loophole, co-parent block
+    FamilyGraph *g = graph_create();
+    graph_add_person(g, person_create("p01", "Parent One", "Male", 1960, 0, 1, ""), err, sizeof(err));
+    TEST_ASSERT(graph_get_person(g, "p01") != NULL && graph_get_person(g, "P01") != NULL, "Case-insensitive ID lookup matches uppercase key");
+    TEST_ASSERT(!graph_add_person(g, person_create("P01", "Dup", "Male", 1965, 0, 1, ""), err, sizeof(err)), "Duplicate ID rejected regardless of case");
+
+    // Marriage-before-parents sibling loophole
+    graph_add_person(g, person_create("S1", "Sibling One", "Male", 1990, 0, 1, ""), err, sizeof(err));
+    graph_add_person(g, person_create("S2", "Sibling Two", "Female", 1992, 0, 1, ""), err, sizeof(err));
+    TEST_ASSERT(graph_add_spouse(g, "s1", "s2", err, sizeof(err)), "Unlinked S1 and S2 marry first");
+    TEST_ASSERT(graph_add_parent_child(g, "p01", "s1", err, sizeof(err)), "Link P01 -> S1");
+    TEST_ASSERT(!graph_add_parent_child(g, "P01", "S2", err, sizeof(err)), "Block P01 -> S2 (marriage-before-parents sibling loophole)");
+
+    // Co-parents cannot become parent and child
+    graph_add_person(g, person_create("CP1", "CoParent One", "Male", 1970, 0, 1, ""), err, sizeof(err));
+    graph_add_person(g, person_create("CP2", "CoParent Two", "Female", 1972, 0, 1, ""), err, sizeof(err));
+    graph_add_person(g, person_create("CH1", "Shared Child", "Male", 2000, 0, 1, ""), err, sizeof(err));
+    TEST_ASSERT(graph_add_parent_child(g, "CP1", "CH1", err, sizeof(err)), "Link CP1 -> CH1");
+    TEST_ASSERT(graph_add_parent_child(g, "CP2", "CH1", err, sizeof(err)), "Link CP2 -> CH1");
+    TEST_ASSERT(!graph_add_parent_child(g, "CP1", "CP2", err, sizeof(err)), "Block co-parent CP1 from becoming parent of CP2");
+
+    // Two-parent cross-family check: sibling or ancestor of existing parent cannot be 2nd parent
+    graph_add_person(g, person_create("GP0", "Elder Parent", "Male", 1945, 0, 1, ""), err, sizeof(err));
+    graph_add_person(g, person_create("SIB1", "First Sibling", "Male", 1975, 0, 1, ""), err, sizeof(err));
+    graph_add_person(g, person_create("SIB2", "Second Sibling", "Female", 1977, 0, 1, ""), err, sizeof(err));
+    graph_add_person(g, person_create("KID1", "Nephew Kid", "Male", 2005, 0, 1, ""), err, sizeof(err));
+    graph_add_parent_child(g, "GP0", "SIB1", err, sizeof(err));
+    graph_add_parent_child(g, "GP0", "SIB2", err, sizeof(err));
+    TEST_ASSERT(graph_add_parent_child(g, "SIB1", "KID1", err, sizeof(err)), "Link SIB1 -> KID1");
+    TEST_ASSERT(!graph_add_parent_child(g, "SIB2", "KID1", err, sizeof(err)), "Block sibling SIB2 from becoming 2nd parent of SIB1's child");
+    TEST_ASSERT(!graph_add_parent_child(g, "GP0", "KID1", err, sizeof(err)), "Block ancestor GP0 from becoming 2nd parent of SIB1's child");
+
+    // Trailing whitespace in surname should still extract clean cluster label
+    FamilyGraph *tg = graph_create();
+    graph_add_person(tg, person_create("TW1", "Harry Potter   ", "Male", 1980, 0, 1, ""), err, sizeof(err));
+    cJSON *tcomps = algo_get_components_json(tg);
+    const char *tlabel = cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(tcomps, "clusters"), 0), "label")->valuestring;
+    TEST_ASSERT(strcmp(tlabel, "Potter") == 0, "derive_component_label trims trailing spaces ('Harry Potter   ' -> 'Potter')");
+    cJSON_Delete(tcomps);
+    graph_destroy(tg);
+
+    // 4. Single-known-parent sibling vs confirmed half-sibling
+    graph_add_person(g, person_create("UNK1", "Unknown Parent", "Unknown", 0, 0, 0, ""), err, sizeof(err));
+    graph_add_person(g, person_create("B1", "Brother One", "Male", 1995, 0, 1, ""), err, sizeof(err));
+    graph_add_person(g, person_create("B2", "Sister Two", "Female", 1997, 0, 1, ""), err, sizeof(err));
+    graph_add_parent_child(g, "UNK1", "B1", err, sizeof(err));
+    graph_add_parent_child(g, "UNK1", "B2", err, sizeof(err));
+    cJSON *rel_sib = algo_classify_relationship(g, "B1", "B2");
+    TEST_ASSERT(strcmp(cJSON_GetObjectItem(rel_sib, "relationship")->valuestring, "Sister") == 0,
+                "1-known-parent siblings (both in_degree==1) labeled 'Sister', not 'Half-Sister'");
+    cJSON_Delete(rel_sib);
+
+    graph_add_person(g, person_create("MOM2", "Second Mother", "Female", 1971, 0, 1, ""), err, sizeof(err));
+    graph_add_parent_child(g, "MOM2", "B2", err, sizeof(err));
+    cJSON *rel_half = algo_classify_relationship(g, "B1", "B2");
+    TEST_ASSERT(strcmp(cJSON_GetObjectItem(rel_half, "relationship")->valuestring, "Half-Sister") == 0,
+                "Confirmed different 2nd parent (in_degree==2) labeled 'Half-Sister'");
+    cJSON_Delete(rel_half);
+
+    // 5. Disconnected family clusters (Phase 2)
+    cJSON *comps_before = algo_get_components_json(g);
+    int count_before = cJSON_GetObjectItem(comps_before, "cluster_count")->valueint;
+    TEST_ASSERT(count_before >= 3, "Undirected BFS detects multiple parallel disconnected family clusters");
+    cJSON_Delete(comps_before);
+
+    // Connect two clusters via spouse and confirm cluster_count decreases by 1
+    TEST_ASSERT(graph_add_spouse(g, "CH1", "B1", err, sizeof(err)), "Connect CH1 and B1 across clusters");
+    cJSON *comps_after = algo_get_components_json(g);
+    int count_after = cJSON_GetObjectItem(comps_after, "cluster_count")->valueint;
+    TEST_ASSERT(count_after == count_before - 1, "Linking across clusters merges them (cluster_count decrements by 1)");
+    cJSON_Delete(comps_after);
+
+    graph_destroy(g);
+
+    // 6. Sample dataset: Great-Grandson, First Cousin Once Removed, self edge_type, sorted LCA
+    FamilyGraph *sg = graph_create();
+    storage_load_sample_dataset(sg);
+
+    cJSON *rel_gg = algo_classify_relationship(sg, "P01", "P14");
+    TEST_ASSERT(strcmp(cJSON_GetObjectItem(rel_gg, "relationship")->valuestring, "Great-Grandson") == 0,
+                "Arthur (P01) -> Leo (P14) classified as 'Great-Grandson'");
+    cJSON_Delete(rel_gg);
+
+    cJSON *rel_ggf = algo_classify_relationship(sg, "P14", "P01");
+    TEST_ASSERT(strcmp(cJSON_GetObjectItem(rel_ggf, "relationship")->valuestring, "Great-Grandfather") == 0,
+                "Leo (P14) -> Arthur (P01) classified as 'Great-Grandfather'");
+    cJSON_Delete(rel_ggf);
+
+    // Sophia (P10) and Leo (P14): shared grandparents/great-grandparents Arthur/Eleanor at distances (2, 3)
+    cJSON *rel_1c1r = algo_classify_relationship(sg, "P10", "P14");
+    TEST_ASSERT(strcmp(cJSON_GetObjectItem(rel_1c1r, "relationship")->valuestring, "First Cousin Once Removed") == 0,
+                "Sophia (P10) -> Leo (P14) classified as 'First Cousin Once Removed'");
+    cJSON_Delete(rel_1c1r);
+
+    // Verify common ancestors are sorted ascending by total_distance
+    cJSON *ca_sorted = algo_find_common_ancestors(sg, "P08", "P09");
+    bool is_sorted = true;
+    int prev_d = -1;
+    for (int i = 0; i < cJSON_GetArraySize(ca_sorted); i++) {
+        int td = cJSON_GetObjectItem(cJSON_GetArrayItem(ca_sorted, i), "total_distance")->valueint;
+        if (td < prev_d) is_sorted = false;
+        prev_d = td;
+    }
+    TEST_ASSERT(is_sorted && cJSON_GetArraySize(ca_sorted) >= 2 && prev_d >= 2,
+                "Common ancestors sorted ascending by total_distance (closest LCA first)");
+    TEST_ASSERT(cJSON_GetObjectItem(cJSON_GetArrayItem(ca_sorted, 0), "total_distance")->valueint == 2,
+                "Lucas & Maya closest LCA is at total_distance 2 (parents, not grandparents)");
+    cJSON_Delete(ca_sorted);
+
+    // Self-query path uses edge_type: "self"
+    cJSON *self_path = algo_find_relationship_path(sg, "p08", "P08");
+    cJSON *self_steps = cJSON_GetObjectItem(self_path, "path");
+    cJSON *step0 = cJSON_GetArrayItem(self_steps, 0);
+    cJSON *edge_type = cJSON_GetObjectItem(step0, "edge_type");
+    TEST_ASSERT(edge_type && strcmp(edge_type->valuestring, "self") == 0,
+                "Self-query path emits edge_type = 'self' (case-insensitive IDs)");
+    cJSON_Delete(self_path);
+
+    // Single-pass relationship endpoint helper includes path array
+    cJSON *full_rel = algo_classify_relationship_with_path(sg, "P08", "P10", true);
+    TEST_ASSERT(cJSON_GetObjectItem(full_rel, "path") != NULL,
+                "algo_classify_relationship_with_path attaches BFS path array");
+    cJSON_Delete(full_rel);
+
+    // Symmetric in-law check: Sibling's Spouse & Spouse's Sibling
+    // Julian (P03) -> David (P06) [sister's husband] AND David (P06) -> Julian (P03) [wife's brother]
+    cJSON *inlaw_1 = algo_classify_relationship(sg, "P03", "P06");
+    TEST_ASSERT(strcmp(cJSON_GetObjectItem(inlaw_1, "relationship")->valuestring, "Brother-in-law") == 0,
+                "Julian (P03) -> David (P06) classified as 'Brother-in-law' (sibling's spouse)");
+    cJSON_Delete(inlaw_1);
+
+    cJSON *inlaw_2 = algo_classify_relationship(sg, "P06", "P03");
+    TEST_ASSERT(strcmp(cJSON_GetObjectItem(inlaw_2, "relationship")->valuestring, "Brother-in-law") == 0,
+                "David (P06) -> Julian (P03) classified as 'Brother-in-law' (spouse's sibling)");
+    cJSON_Delete(inlaw_2);
+
+    graph_destroy(sg);
+
+    // 7. Storage load preserves empty fields (||) and skips invalid records safely
+#ifdef _WIN32
+    char bad_p_file[512], bad_r_file[512];
+    const char *tmp_dir = getenv("TEMP");
+    if (!tmp_dir || !tmp_dir[0]) tmp_dir = getenv("TMP");
+    if (!tmp_dir || !tmp_dir[0]) tmp_dir = ".";
+    snprintf(bad_p_file, sizeof(bad_p_file), "%s\\test_kg_empty_fields_p.dat", tmp_dir);
+    snprintf(bad_r_file, sizeof(bad_r_file), "%s\\test_kg_empty_fields_r.dat", tmp_dir);
+#else
+    const char *bad_p_file = "/tmp/test_kg_empty_fields_p.dat";
+    const char *bad_r_file = "/tmp/test_kg_empty_fields_r.dat";
+#endif
+    FILE *fp = fopen(bad_p_file, "w");
+    if (fp) {
+        fprintf(fp, "E01|Empty Gender||1985|0|1|Kept bio\n");
+        fprintf(fp, "BAD|   |Male|1985|0|1|Should skip whitespace name\n");
+        fclose(fp);
+    }
+    FILE *fr = fopen(bad_r_file, "w");
+    if (fr) fclose(fr);
+
+    FamilyGraph *eg = graph_create();
+    bool loaded_e = storage_load(eg, bad_p_file, bad_r_file, err, sizeof(err));
+    Person *ep = graph_get_person(eg, "E01");
+    TEST_ASSERT(loaded_e && eg->vertex_count == 1, "storage_load validates records and skips invalid rows");
+    TEST_ASSERT(ep && ep->birth_year == 1985 && strcmp(ep->bio, "Kept bio") == 0,
+                "storage_load preserves empty '||' fields without shifting columns");
+    graph_destroy(eg);
+    remove(bad_p_file);
+    remove(bad_r_file);
+}
+
 int main(void) {
     printf("=================================================================\n");
     printf("    KinGraph – Automated C Data Structures & Algorithms Test\n");
@@ -333,6 +540,7 @@ int main(void) {
     test_deletion_cascade();
     test_algorithms_and_pathfinding();
     test_persistence();
+    test_phase1_and_phase2_fixes();
 
     printf("\n=================================================================\n");
     printf("  TEST RESULTS: %d Passed, %d Failed\n", g_tests_passed, g_tests_failed);

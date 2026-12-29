@@ -25,6 +25,7 @@ typedef SOCKET kg_socket_t;
 #else
 #include <unistd.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 typedef int kg_socket_t;
@@ -93,7 +94,8 @@ static void send_json(kg_socket_t fd, int status_code, cJSON *json_obj) {
     const char *status_text = (status_code == 200) ? "OK" : 
                               (status_code == 201) ? "Created" :
                               (status_code == 400) ? "Bad Request" :
-                              (status_code == 404) ? "Not Found" : "Error";
+                              (status_code == 404) ? "Not Found" :
+                              (status_code == 413) ? "Payload Too Large" : "Error";
     send_response(fd, status_code, status_text, "application/json", json_str, len);
     if (json_str) free(json_str);
     cJSON_Delete(json_obj);
@@ -118,11 +120,19 @@ static bool get_query_param(const char *query, const char *key, char *out_val, s
 
     char search_prefix[128];
     snprintf(search_prefix, sizeof(search_prefix), "%s=", key);
+    size_t prefix_len = strlen(search_prefix);
 
-    const char *p = strstr(query, search_prefix);
+    const char *cursor = query;
+    const char *p = NULL;
+    while ((p = strstr(cursor, search_prefix)) != NULL) {
+        if (p == query || *(p - 1) == '&') {
+            break;
+        }
+        cursor = p + 1;
+    }
     if (!p) return false;
 
-    p += strlen(search_prefix);
+    p += prefix_len;
     size_t i = 0;
     while (*p && *p != '&' && *p != ' ' && i < out_len - 1) {
         if (*p == '%' && *(p+1) && *(p+2)) {
@@ -139,6 +149,27 @@ static bool get_query_param(const char *query, const char *key, char *out_val, s
     }
     out_val[i] = '\0';
     return true;
+}
+
+static bool url_decode_path(const char *src, char *dst, size_t dst_len) {
+    if (!src || !dst || dst_len == 0) return false;
+    size_t si = 0, di = 0;
+    while (src[si] && di < dst_len - 1) {
+        if (src[si] == '%' && src[si + 1] && src[si + 2]) {
+            char hex[3] = { src[si + 1], src[si + 2], 0 };
+            char *endp = NULL;
+            long val = strtol(hex, &endp, 16);
+            if (!endp || *endp != '\0' || val == 0) {
+                return false; // Reject malformed encoding or null byte
+            }
+            dst[di++] = (char)val;
+            si += 3;
+        } else {
+            dst[di++] = src[si++];
+        }
+    }
+    dst[di] = '\0';
+    return src[si] == '\0';
 }
 
 static const char* get_mime_type(const char *path) {
@@ -161,13 +192,16 @@ static void serve_static_file(kg_socket_t fd, const char *web_root, const char *
     if (strcmp(url_path, "/") == 0 || strlen(url_path) == 0) {
         snprintf(filepath, sizeof(filepath), "%s/index.html", web_root);
     } else {
-        // Prevent path traversal
-        if (strstr(url_path, "..")) {
+        // URL-decode first, then reject backslashes and traversal segments
+        char decoded_path[512];
+        if (!url_decode_path(url_path, decoded_path, sizeof(decoded_path)) ||
+            strchr(decoded_path, '\\') != NULL ||
+            strstr(decoded_path, "..") != NULL) {
             const char *denied = "Access Denied";
             send_response(fd, 403, "Forbidden", "text/plain", denied, strlen(denied));
             return;
         }
-        snprintf(filepath, sizeof(filepath), "%s%s", web_root, url_path);
+        snprintf(filepath, sizeof(filepath), "%s%s", web_root, decoded_path);
     }
 
     FILE *f = fopen(filepath, "rb");
@@ -203,10 +237,11 @@ static void serve_static_file(kg_socket_t fd, const char *web_root, const char *
     free(buf);
 }
 
-static ssize_t read_http_request(kg_socket_t fd, char *buf, size_t cap) {
+static ssize_t read_http_request(kg_socket_t fd, char *buf, size_t cap, bool *out_too_large) {
     size_t total = 0;
     size_t expected_total = 0;
     bool headers_done = false;
+    if (out_too_large) *out_too_large = false;
 
     while (total < cap - 1) {
         ssize_t n = kg_sock_read(fd, buf + total, cap - 1 - total);
@@ -231,6 +266,10 @@ static ssize_t read_http_request(kg_socket_t fd, char *buf, size_t cap) {
                     p = nl + 1;
                 }
                 expected_total = hdr_len + (size_t)content_len;
+                if (expected_total >= cap) {
+                    if (out_too_large) *out_too_large = true;
+                    return -1;
+                }
             }
         }
 
@@ -238,12 +277,38 @@ static ssize_t read_http_request(kg_socket_t fd, char *buf, size_t cap) {
             break;
         }
     }
+    if (!headers_done && total >= cap - 1) {
+        if (out_too_large) *out_too_large = true;
+        return -1;
+    }
     return (ssize_t)total;
 }
 
 static void handle_client_request(kg_socket_t client_fd, ServerConfig *config) {
+    // Prevent stalled/slow clients from tying up detached threads indefinitely
+#ifdef _WIN32
+    DWORD rcv_timeout_ms = 10000;
+    setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&rcv_timeout_ms, sizeof(rcv_timeout_ms));
+#else
+    struct timeval tv;
+    tv.tv_sec = 10;
+    tv.tv_usec = 0;
+    setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
+
     char req_buf[8192];
-    ssize_t bytes_read = read_http_request(client_fd, req_buf, sizeof(req_buf));
+    bool too_large = false;
+    ssize_t bytes_read = read_http_request(client_fd, req_buf, sizeof(req_buf), &too_large);
+    if (too_large) {
+        send_json_error(client_fd, 413, "Request payload exceeds the 8 KB server limit.");
+#ifdef _WIN32
+        shutdown(client_fd, SD_SEND);
+#else
+        shutdown(client_fd, SHUT_WR);
+#endif
+        kg_sock_close(client_fd);
+        return;
+    }
     if (bytes_read <= 0) {
         kg_sock_close(client_fd);
         return;
@@ -252,7 +317,12 @@ static void handle_client_request(kg_socket_t client_fd, ServerConfig *config) {
     // Parse HTTP line: METHOD PATH HTTP/1.x
     char method[16] = {0};
     char full_path[512] = {0};
-    sscanf(req_buf, "%15s %511s", method, full_path);
+    if (sscanf(req_buf, "%15s %511s", method, full_path) != 2) {
+        const char *bad = "400 Bad Request";
+        send_response(client_fd, 400, "Bad Request", "text/plain", bad, strlen(bad));
+        kg_sock_close(client_fd);
+        return;
+    }
 
     // Handle CORS preflight
     if (strcasecmp(method, "OPTIONS") == 0) {
@@ -462,7 +532,7 @@ static void handle_client_request(kg_socket_t client_fd, ServerConfig *config) {
                 sp_id = initial_spouse->valuestring;
             }
 
-            if (p1_id && p2_id && strcmp(p1_id, p2_id) == 0) {
+            if (p1_id && p2_id && strcasecmp(p1_id, p2_id) == 0) {
                 person_free(p);
                 pthread_mutex_unlock(&graph_lock);
                 cJSON_Delete(body_json);
@@ -470,7 +540,7 @@ static void handle_client_request(kg_socket_t client_fd, ServerConfig *config) {
                 kg_sock_close(client_fd);
                 return;
             }
-            if (sp_id && ((p1_id && strcmp(sp_id, p1_id) == 0) || (p2_id && strcmp(sp_id, p2_id) == 0))) {
+            if (sp_id && ((p1_id && strcasecmp(sp_id, p1_id) == 0) || (p2_id && strcasecmp(sp_id, p2_id) == 0))) {
                 person_free(p);
                 pthread_mutex_unlock(&graph_lock);
                 cJSON_Delete(body_json);
@@ -744,13 +814,7 @@ static void handle_client_request(kg_socket_t client_fd, ServerConfig *config) {
             }
 
             pthread_mutex_lock(&graph_lock);
-            cJSON *rel = algo_classify_relationship(graph, a_id, b_id);
-            cJSON *path_obj = algo_find_relationship_path(graph, a_id, b_id);
-            if (path_obj && rel) {
-                cJSON *steps = cJSON_DetachItemFromObject(path_obj, "path");
-                cJSON_AddItemToObject(rel, "path", steps);
-                cJSON_Delete(path_obj);
-            }
+            cJSON *rel = algo_classify_relationship_with_path(graph, a_id, b_id, true);
             pthread_mutex_unlock(&graph_lock);
 
             if (rel) {
@@ -778,21 +842,60 @@ static void handle_client_request(kg_socket_t client_fd, ServerConfig *config) {
             return;
         }
 
-        // POST /api/load
-        if (strcmp(path, "/api/load") == 0 && strcasecmp(method, "POST") == 0) {
+        // GET /api/components (Disconnected family clusters)
+        if (strcmp(path, "/api/components") == 0 && strcasecmp(method, "GET") == 0) {
             pthread_mutex_lock(&graph_lock);
-            // Clear current graph and reload
-            char err_buf[256] = {0};
-            // Destroy existing vertices
+            cJSON *comp_json = algo_get_components_json(graph);
+            cJSON_AddBoolToObject(comp_json, "success", true);
+            pthread_mutex_unlock(&graph_lock);
+            send_json(client_fd, 200, comp_json);
+            kg_sock_close(client_fd);
+            return;
+        }
+
+        // POST /api/clear (Start blank without reloading sample)
+        if (strcmp(path, "/api/clear") == 0 && strcasecmp(method, "POST") == 0) {
+            pthread_mutex_lock(&graph_lock);
             while (graph->vertices_head) {
                 graph_remove_person(graph, graph->vertices_head->person->id, NULL, 0);
             }
-            bool loaded = storage_load(graph, NULL, NULL, err_buf, sizeof(err_buf));
             pthread_mutex_unlock(&graph_lock);
 
+            send_json_success(client_fd, "Cleared family graph. Ready to start blank.", NULL);
+            kg_sock_close(client_fd);
+            return;
+        }
+
+        // POST /api/load (atomic: keep live graph untouched if loading fails)
+        if (strcmp(path, "/api/load") == 0 && strcasecmp(method, "POST") == 0) {
+            char err_buf[256] = {0};
+            FamilyGraph *tmp = graph_create();
+            if (!tmp) {
+                send_json_error(client_fd, 500, "Failed to allocate temporary graph for reload.");
+                kg_sock_close(client_fd);
+                return;
+            }
+
+            bool loaded = storage_load(tmp, NULL, NULL, err_buf, sizeof(err_buf));
             if (loaded) {
+                pthread_mutex_lock(&graph_lock);
+                FamilyGraph *old = (FamilyGraph*)malloc(sizeof(FamilyGraph));
+                if (old) {
+                    *old = *graph;
+                    *graph = *tmp;
+                    free(tmp);
+                    graph_destroy(old);
+                } else {
+                    pthread_mutex_unlock(&graph_lock);
+                    graph_destroy(tmp);
+                    send_json_error(client_fd, 500, "Out of memory during graph swap.");
+                    kg_sock_close(client_fd);
+                    return;
+                }
+                pthread_mutex_unlock(&graph_lock);
                 send_json_success(client_fd, "Family tree loaded from persistent storage.", NULL);
             } else {
+                graph_destroy(tmp);
                 send_json_error(client_fd, 500, err_buf[0] ? err_buf : "Failed to load data.");
             }
             kg_sock_close(client_fd);
@@ -806,6 +909,7 @@ static void handle_client_request(kg_socket_t client_fd, ServerConfig *config) {
                 graph_remove_person(graph, graph->vertices_head->person->id, NULL, 0);
             }
             storage_load_sample_dataset(graph);
+            storage_save(graph, NULL, NULL);
             pthread_mutex_unlock(&graph_lock);
 
             send_json_success(client_fd, "Reset to rich sample dataset (Montgomery-Sterling Dynasty).", NULL);

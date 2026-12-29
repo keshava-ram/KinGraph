@@ -90,7 +90,7 @@ cJSON* algo_get_generations_json(FamilyGraph *graph) {
     algo_compute_generations(graph);
 
     // Find maximum generation
-    int max_gen = 1;
+    int max_gen = (graph->vertex_count == 0) ? 0 : 1;
     GraphVertex *v = graph->vertices_head;
     while (v) {
         if (v->person && v->person->generation > max_gen) {
@@ -134,11 +134,15 @@ cJSON* algo_get_generations_json(FamilyGraph *graph) {
 cJSON* algo_get_ancestors(const FamilyGraph *graph, const char *person_id) {
     if (!graph || !person_id) return NULL;
 
+    char norm_id[MAX_ID_LEN];
+    person_normalize_id(person_id, norm_id, sizeof(norm_id));
+    person_id = norm_id;
+
     GraphVertex *target_v = graph_get_vertex(graph, person_id);
     if (!target_v || !target_v->person) return NULL;
 
     cJSON *res = cJSON_CreateObject();
-    cJSON_AddStringToObject(res, "target_id", person_id);
+    cJSON_AddStringToObject(res, "target_id", target_v->person->id);
     cJSON_AddStringToObject(res, "target_name", target_v->person->name);
 
     cJSON *ancestors_arr = cJSON_CreateArray();
@@ -157,6 +161,7 @@ cJSON* algo_get_ancestors(const FamilyGraph *graph, const char *person_id) {
     init_item->v = target_v;
     init_item->distance = 0;
     stack_push(s, init_item);
+    hashmap_put(visited_dist, target_v->person->id, (void*)(intptr_t)0);
 
     char trace_buf[256];
     snprintf(trace_buf, sizeof(trace_buf), "DFS Init: Pushed target '%s' to custom Stack (depth 0)", target_v->person->name);
@@ -228,11 +233,15 @@ cJSON* algo_get_ancestors(const FamilyGraph *graph, const char *person_id) {
 cJSON* algo_get_descendants(const FamilyGraph *graph, const char *person_id) {
     if (!graph || !person_id) return NULL;
 
+    char norm_id[MAX_ID_LEN];
+    person_normalize_id(person_id, norm_id, sizeof(norm_id));
+    person_id = norm_id;
+
     GraphVertex *target_v = graph_get_vertex(graph, person_id);
     if (!target_v || !target_v->person) return NULL;
 
     cJSON *res = cJSON_CreateObject();
-    cJSON_AddStringToObject(res, "target_id", person_id);
+    cJSON_AddStringToObject(res, "target_id", target_v->person->id);
     cJSON_AddStringToObject(res, "target_name", target_v->person->name);
 
     cJSON *descendants_arr = cJSON_CreateArray();
@@ -319,8 +328,32 @@ cJSON* algo_get_descendants(const FamilyGraph *graph, const char *person_id) {
     return res;
 }
 
+typedef struct CommonAncestorEntry {
+    char id[MAX_ID_LEN];
+    char name[MAX_NAME_LEN];
+    int distance_from_a;
+    int distance_from_b;
+    int total_distance;
+} CommonAncestorEntry;
+
+static int compare_common_ancestors(const void *pa, const void *pb) {
+    const CommonAncestorEntry *a = (const CommonAncestorEntry*)pa;
+    const CommonAncestorEntry *b = (const CommonAncestorEntry*)pb;
+    if (a->total_distance != b->total_distance) {
+        return a->total_distance - b->total_distance;
+    }
+    return strcmp(a->id, b->id);
+}
+
 cJSON* algo_find_common_ancestors(const FamilyGraph *graph, const char *id_a, const char *id_b) {
     if (!graph || !id_a || !id_b) return NULL;
+
+    char norm_a[MAX_ID_LEN];
+    char norm_b[MAX_ID_LEN];
+    person_normalize_id(id_a, norm_a, sizeof(norm_a));
+    person_normalize_id(id_b, norm_b, sizeof(norm_b));
+    id_a = norm_a;
+    id_b = norm_b;
 
     cJSON *anc_a_res = algo_get_ancestors(graph, id_a);
     cJSON *anc_b_res = algo_get_ancestors(graph, id_b);
@@ -334,35 +367,55 @@ cJSON* algo_find_common_ancestors(const FamilyGraph *graph, const char *id_a, co
     cJSON *anc_a_list = cJSON_GetObjectItem(anc_a_res, "ancestors");
     cJSON *anc_b_list = cJSON_GetObjectItem(anc_b_res, "ancestors");
 
-    cJSON *common_arr = cJSON_CreateArray();
-
-    // Iterate over ancestors of A and check if in ancestors of B
     int count_a = cJSON_GetArraySize(anc_a_list);
     int count_b = cJSON_GetArraySize(anc_b_list);
+    CommonAncestorEntry *matches = NULL;
+    size_t match_count = 0;
+    size_t match_cap = (count_a > 0) ? (size_t)count_a : 1;
+    matches = (CommonAncestorEntry*)calloc(match_cap, sizeof(CommonAncestorEntry));
 
-    for (int i = 0; i < count_a; i++) {
-        cJSON *item_a = cJSON_GetArrayItem(anc_a_list, i);
-        const char *a_id = cJSON_GetObjectItem(item_a, "id")->valuestring;
-        int dist_a = cJSON_GetObjectItem(item_a, "distance")->valueint;
+    // Iterate over ancestors of A and check if in ancestors of B
+    if (matches) {
+        for (int i = 0; i < count_a; i++) {
+            cJSON *item_a = cJSON_GetArrayItem(anc_a_list, i);
+            const char *a_id = cJSON_GetObjectItem(item_a, "id")->valuestring;
+            int dist_a = cJSON_GetObjectItem(item_a, "distance")->valueint;
 
-        for (int j = 0; j < count_b; j++) {
-            cJSON *item_b = cJSON_GetArrayItem(anc_b_list, j);
-            const char *b_id = cJSON_GetObjectItem(item_b, "id")->valuestring;
-            int dist_b = cJSON_GetObjectItem(item_b, "distance")->valueint;
+            for (int j = 0; j < count_b; j++) {
+                cJSON *item_b = cJSON_GetArrayItem(anc_b_list, j);
+                const char *b_id = cJSON_GetObjectItem(item_b, "id")->valuestring;
+                int dist_b = cJSON_GetObjectItem(item_b, "distance")->valueint;
 
-            if (strcmp(a_id, b_id) == 0) {
-                cJSON *ca = cJSON_CreateObject();
-                cJSON_AddStringToObject(ca, "id", a_id);
-                cJSON_AddStringToObject(ca, "name", cJSON_GetObjectItem(item_a, "name")->valuestring);
-                cJSON_AddNumberToObject(ca, "distance_from_a", dist_a);
-                cJSON_AddNumberToObject(ca, "distance_from_b", dist_b);
-                cJSON_AddNumberToObject(ca, "total_distance", dist_a + dist_b);
-                cJSON_AddItemToArray(common_arr, ca);
-                break;
+                if (strcmp(a_id, b_id) == 0) {
+                    CommonAncestorEntry *entry = &matches[match_count++];
+                    strncpy(entry->id, a_id, MAX_ID_LEN - 1);
+                    strncpy(entry->name, cJSON_GetObjectItem(item_a, "name")->valuestring, MAX_NAME_LEN - 1);
+                    entry->distance_from_a = dist_a;
+                    entry->distance_from_b = dist_b;
+                    entry->total_distance = dist_a + dist_b;
+                    break;
+                }
             }
         }
     }
 
+    // Sort by total_distance ascending so index 0 is always the closest LCA
+    if (match_count > 1) {
+        qsort(matches, match_count, sizeof(CommonAncestorEntry), compare_common_ancestors);
+    }
+
+    cJSON *common_arr = cJSON_CreateArray();
+    for (size_t i = 0; i < match_count; i++) {
+        cJSON *ca = cJSON_CreateObject();
+        cJSON_AddStringToObject(ca, "id", matches[i].id);
+        cJSON_AddStringToObject(ca, "name", matches[i].name);
+        cJSON_AddNumberToObject(ca, "distance_from_a", matches[i].distance_from_a);
+        cJSON_AddNumberToObject(ca, "distance_from_b", matches[i].distance_from_b);
+        cJSON_AddNumberToObject(ca, "total_distance", matches[i].total_distance);
+        cJSON_AddItemToArray(common_arr, ca);
+    }
+
+    if (matches) free(matches);
     cJSON_Delete(anc_a_res);
     cJSON_Delete(anc_b_res);
     return common_arr;
@@ -370,6 +423,13 @@ cJSON* algo_find_common_ancestors(const FamilyGraph *graph, const char *id_a, co
 
 cJSON* algo_find_relationship_path(const FamilyGraph *graph, const char *id_a, const char *id_b) {
     if (!graph || !id_a || !id_b) return NULL;
+
+    char norm_a[MAX_ID_LEN];
+    char norm_b[MAX_ID_LEN];
+    person_normalize_id(id_a, norm_a, sizeof(norm_a));
+    person_normalize_id(id_b, norm_b, sizeof(norm_b));
+    id_a = norm_a;
+    id_b = norm_b;
 
     GraphVertex *va = graph_get_vertex(graph, id_a);
     GraphVertex *vb = graph_get_vertex(graph, id_b);
@@ -386,8 +446,8 @@ cJSON* algo_find_relationship_path(const FamilyGraph *graph, const char *id_a, c
         cJSON *steps = cJSON_CreateArray();
         cJSON *step = cJSON_CreateObject();
         cJSON_AddStringToObject(step, "node_id", id_a);
-        cJSON_AddStringToObject(step, "node_name", va->person->name);
-        cJSON_AddStringToObject(step, "action", "Same person");
+        cJSON_AddStringToObject(step, "node_name", va->person ? va->person->name : id_a);
+        cJSON_AddStringToObject(step, "edge_type", "self");
         cJSON_AddItemToArray(steps, step);
         cJSON_AddItemToObject(result, "path", steps);
         return result;
@@ -477,24 +537,34 @@ cJSON* algo_find_relationship_path(const FamilyGraph *graph, const char *id_a, c
         return result;
     }
 
-    // Reconstruct path backwards from id_b to id_a
+    // Reconstruct path backwards from id_b to id_a (dynamically sized for large graphs)
     cJSON *steps = cJSON_CreateArray();
     const char *curr_id = id_b;
-    PathNode *seq[256];
-    int step_count = 0;
+    size_t seq_cap = graph->vertex_count > 0 ? graph->vertex_count + 1 : 16;
+    PathNode **seq = (PathNode**)malloc(seq_cap * sizeof(PathNode*));
+    size_t step_count = 0;
 
-    while (curr_id && strlen(curr_id) > 0 && step_count < 256) {
-        PathNode *pn = (PathNode*)hashmap_get(visited_paths, curr_id);
-        if (!pn) break;
-        seq[step_count++] = pn;
-        if (strcmp(pn->id, id_a) == 0) break;
-        curr_id = pn->prev_id;
+    if (seq) {
+        while (curr_id && strlen(curr_id) > 0) {
+            PathNode *pn = (PathNode*)hashmap_get(visited_paths, curr_id);
+            if (!pn) break;
+            if (step_count >= seq_cap) {
+                size_t new_cap = seq_cap * 2;
+                PathNode **grown = (PathNode**)realloc(seq, new_cap * sizeof(PathNode*));
+                if (!grown) break;
+                seq = grown;
+                seq_cap = new_cap;
+            }
+            seq[step_count++] = pn;
+            if (strcmp(pn->id, id_a) == 0) break;
+            curr_id = pn->prev_id;
+        }
     }
 
     // Add in forward order
-    cJSON_AddNumberToObject(result, "distance", step_count - 1);
-    for (int i = step_count - 1; i >= 0; i--) {
-        PathNode *pn = seq[i];
+    cJSON_AddNumberToObject(result, "distance", step_count > 0 ? (int)step_count - 1 : -1);
+    for (size_t i = step_count; i > 0; i--) {
+        PathNode *pn = seq[i - 1];
         GraphVertex *v = graph_get_vertex(graph, pn->id);
         cJSON *step = cJSON_CreateObject();
         cJSON_AddStringToObject(step, "node_id", pn->id);
@@ -502,14 +572,38 @@ cJSON* algo_find_relationship_path(const FamilyGraph *graph, const char *id_a, c
         cJSON_AddStringToObject(step, "edge_type", pn->edge_label);
         cJSON_AddItemToArray(steps, step);
     }
+    if (seq) free(seq);
     cJSON_AddItemToObject(result, "path", steps);
 
     hashmap_destroy(visited_paths, true);
     return result;
 }
 
+static void attach_path_if_requested(const FamilyGraph *graph, cJSON *res,
+                                     const char *id_a, const char *id_b, bool include_path) {
+    if (!include_path || !res) return;
+    cJSON *path_obj = algo_find_relationship_path(graph, id_a, id_b);
+    if (path_obj) {
+        cJSON *steps = cJSON_DetachItemFromObject(path_obj, "path");
+        cJSON_AddItemToObject(res, "path", steps ? steps : cJSON_CreateArray());
+        cJSON_Delete(path_obj);
+    }
+}
+
 cJSON* algo_classify_relationship(const FamilyGraph *graph, const char *id_a, const char *id_b) {
+    return algo_classify_relationship_with_path(graph, id_a, id_b, false);
+}
+
+cJSON* algo_classify_relationship_with_path(const FamilyGraph *graph, const char *id_a,
+                                            const char *id_b, bool include_path) {
     if (!graph || !id_a || !id_b) return NULL;
+
+    char norm_a[MAX_ID_LEN];
+    char norm_b[MAX_ID_LEN];
+    person_normalize_id(id_a, norm_a, sizeof(norm_a));
+    person_normalize_id(id_b, norm_b, sizeof(norm_b));
+    id_a = norm_a;
+    id_b = norm_b;
 
     GraphVertex *va = graph_get_vertex(graph, id_a);
     GraphVertex *vb = graph_get_vertex(graph, id_b);
@@ -528,6 +622,7 @@ cJSON* algo_classify_relationship(const FamilyGraph *graph, const char *id_a, co
         cJSON_AddStringToObject(res, "relationship", "Self");
         cJSON_AddNumberToObject(res, "degree", 0);
         cJSON_AddItemToObject(res, "common_ancestors", cJSON_CreateArray());
+        attach_path_if_requested(graph, res, id_a, id_b, include_path);
         return res;
     }
 
@@ -536,6 +631,7 @@ cJSON* algo_classify_relationship(const FamilyGraph *graph, const char *id_a, co
         cJSON_AddStringToObject(res, "relationship", get_gender_label(vb->person->gender, "Husband", "Wife", "Spouse"));
         cJSON_AddNumberToObject(res, "degree", 1);
         cJSON_AddItemToObject(res, "common_ancestors", cJSON_CreateArray());
+        attach_path_if_requested(graph, res, id_a, id_b, include_path);
         return res;
     }
 
@@ -545,6 +641,7 @@ cJSON* algo_classify_relationship(const FamilyGraph *graph, const char *id_a, co
         cJSON_AddStringToObject(res, "relationship", get_gender_label(vb->person->gender, "Son", "Daughter", "Child"));
         cJSON_AddNumberToObject(res, "degree", 1);
         cJSON_AddItemToObject(res, "common_ancestors", cJSON_CreateArray());
+        attach_path_if_requested(graph, res, id_a, id_b, include_path);
         return res;
     }
     if (graph_has_parent(va, id_b)) {
@@ -552,10 +649,11 @@ cJSON* algo_classify_relationship(const FamilyGraph *graph, const char *id_a, co
         cJSON_AddStringToObject(res, "relationship", get_gender_label(vb->person->gender, "Father", "Mother", "Parent"));
         cJSON_AddNumberToObject(res, "degree", 1);
         cJSON_AddItemToObject(res, "common_ancestors", cJSON_CreateArray());
+        attach_path_if_requested(graph, res, id_a, id_b, include_path);
         return res;
     }
 
-    // 4. Siblings (Full or Half)
+    // 4. Siblings (Full or Half — only label Half when at least one sibling has 2 known parents)
     int shared_parents = 0;
     Edge *pa = va->parents;
     while (pa) {
@@ -568,16 +666,22 @@ cJSON* algo_classify_relationship(const FamilyGraph *graph, const char *id_a, co
         cJSON_AddStringToObject(res, "relationship", get_gender_label(vb->person->gender, "Brother", "Sister", "Sibling"));
         cJSON_AddNumberToObject(res, "degree", 2);
         cJSON_AddItemToObject(res, "common_ancestors", algo_find_common_ancestors(graph, id_a, id_b));
+        attach_path_if_requested(graph, res, id_a, id_b, include_path);
         return res;
     } else if (shared_parents == 1) {
-        cJSON_AddStringToObject(res, "relationship", get_gender_label(vb->person->gender, "Half-Brother", "Half-Sister", "Half-Sibling"));
+        bool confirmed_half = (va->in_degree >= 2 || vb->in_degree >= 2);
+        const char *sib_label = confirmed_half
+            ? get_gender_label(vb->person->gender, "Half-Brother", "Half-Sister", "Half-Sibling")
+            : get_gender_label(vb->person->gender, "Brother", "Sister", "Sibling");
+        cJSON_AddStringToObject(res, "relationship", sib_label);
         cJSON_AddNumberToObject(res, "degree", 2);
         cJSON_AddItemToObject(res, "common_ancestors", algo_find_common_ancestors(graph, id_a, id_b));
+        attach_path_if_requested(graph, res, id_a, id_b, include_path);
         return res;
     }
 
-    // 5. Grandparent / Grandchild
-    // Is B a grandchild of A?
+    // 5. Grandparent / Grandchild & Great-Grandparent / Great-Grandchild
+    // Is B a grandchild or great-grandchild of A?
     Edge *ca = va->children;
     while (ca) {
         GraphVertex *child_a = ca->target;
@@ -585,11 +689,30 @@ cJSON* algo_classify_relationship(const FamilyGraph *graph, const char *id_a, co
             cJSON_AddStringToObject(res, "relationship", get_gender_label(vb->person->gender, "Grandson", "Granddaughter", "Grandchild"));
             cJSON_AddNumberToObject(res, "degree", 2);
             cJSON_AddItemToObject(res, "common_ancestors", cJSON_CreateArray());
+            attach_path_if_requested(graph, res, id_a, id_b, include_path);
             return res;
         }
         ca = ca->next;
     }
-    // Is B a grandparent of A?
+    ca = va->children;
+    while (ca) {
+        GraphVertex *child_a = ca->target;
+        if (child_a) {
+            Edge *gca = child_a->children;
+            while (gca) {
+                if (gca->target && graph_has_child(gca->target, id_b)) {
+                    cJSON_AddStringToObject(res, "relationship", get_gender_label(vb->person->gender, "Great-Grandson", "Great-Granddaughter", "Great-Grandchild"));
+                    cJSON_AddNumberToObject(res, "degree", 3);
+                    cJSON_AddItemToObject(res, "common_ancestors", cJSON_CreateArray());
+                    attach_path_if_requested(graph, res, id_a, id_b, include_path);
+                    return res;
+                }
+                gca = gca->next;
+            }
+        }
+        ca = ca->next;
+    }
+    // Is B a grandparent or great-grandparent of A?
     Edge *p_a = va->parents;
     while (p_a) {
         GraphVertex *parent_a = p_a->target;
@@ -597,7 +720,26 @@ cJSON* algo_classify_relationship(const FamilyGraph *graph, const char *id_a, co
             cJSON_AddStringToObject(res, "relationship", get_gender_label(vb->person->gender, "Grandfather", "Grandmother", "Grandparent"));
             cJSON_AddNumberToObject(res, "degree", 2);
             cJSON_AddItemToObject(res, "common_ancestors", cJSON_CreateArray());
+            attach_path_if_requested(graph, res, id_a, id_b, include_path);
             return res;
+        }
+        p_a = p_a->next;
+    }
+    p_a = va->parents;
+    while (p_a) {
+        GraphVertex *parent_a = p_a->target;
+        if (parent_a) {
+            Edge *gpa = parent_a->parents;
+            while (gpa) {
+                if (gpa->target && graph_has_parent(gpa->target, id_b)) {
+                    cJSON_AddStringToObject(res, "relationship", get_gender_label(vb->person->gender, "Great-Grandfather", "Great-Grandmother", "Great-Grandparent"));
+                    cJSON_AddNumberToObject(res, "degree", 3);
+                    cJSON_AddItemToObject(res, "common_ancestors", cJSON_CreateArray());
+                    attach_path_if_requested(graph, res, id_a, id_b, include_path);
+                    return res;
+                }
+                gpa = gpa->next;
+            }
         }
         p_a = p_a->next;
     }
@@ -619,6 +761,7 @@ cJSON* algo_classify_relationship(const FamilyGraph *graph, const char *id_a, co
                 cJSON_AddStringToObject(res, "relationship", get_gender_label(vb->person->gender, "Uncle", "Aunt", "Aunt/Uncle"));
                 cJSON_AddNumberToObject(res, "degree", 3);
                 cJSON_AddItemToObject(res, "common_ancestors", algo_find_common_ancestors(graph, id_a, id_b));
+                attach_path_if_requested(graph, res, id_a, id_b, include_path);
                 return res;
             }
         }
@@ -641,13 +784,14 @@ cJSON* algo_classify_relationship(const FamilyGraph *graph, const char *id_a, co
                 cJSON_AddStringToObject(res, "relationship", get_gender_label(vb->person->gender, "Nephew", "Niece", "Niece/Nephew"));
                 cJSON_AddNumberToObject(res, "degree", 3);
                 cJSON_AddItemToObject(res, "common_ancestors", algo_find_common_ancestors(graph, id_a, id_b));
+                attach_path_if_requested(graph, res, id_a, id_b, include_path);
                 return res;
             }
         }
         v = v->next;
     }
 
-    // 7. First Cousins (A and B share grandparents)
+    // 7. Cousins (sorted common ancestors guarantee ca_list[0] is closest LCA)
     cJSON *ca_list = algo_find_common_ancestors(graph, id_a, id_b);
     if (cJSON_GetArraySize(ca_list) > 0) {
         cJSON *first_ca = cJSON_GetArrayItem(ca_list, 0);
@@ -658,11 +802,19 @@ cJSON* algo_classify_relationship(const FamilyGraph *graph, const char *id_a, co
             cJSON_AddStringToObject(res, "relationship", "First Cousin");
             cJSON_AddNumberToObject(res, "degree", 4);
             cJSON_AddItemToObject(res, "common_ancestors", ca_list);
+            attach_path_if_requested(graph, res, id_a, id_b, include_path);
+            return res;
+        } else if ((d_a == 2 && d_b == 3) || (d_a == 3 && d_b == 2)) {
+            cJSON_AddStringToObject(res, "relationship", "First Cousin Once Removed");
+            cJSON_AddNumberToObject(res, "degree", 5);
+            cJSON_AddItemToObject(res, "common_ancestors", ca_list);
+            attach_path_if_requested(graph, res, id_a, id_b, include_path);
             return res;
         } else if (d_a == 3 && d_b == 3) {
             cJSON_AddStringToObject(res, "relationship", "Second Cousin");
             cJSON_AddNumberToObject(res, "degree", 6);
             cJSON_AddItemToObject(res, "common_ancestors", ca_list);
+            attach_path_if_requested(graph, res, id_a, id_b, include_path);
             return res;
         }
     }
@@ -675,6 +827,7 @@ cJSON* algo_classify_relationship(const FamilyGraph *graph, const char *id_a, co
             cJSON_AddStringToObject(res, "relationship", get_gender_label(vb->person->gender, "Father-in-law", "Mother-in-law", "Parent-in-law"));
             cJSON_AddNumberToObject(res, "degree", 2);
             cJSON_AddItemToObject(res, "common_ancestors", ca_list);
+            attach_path_if_requested(graph, res, id_a, id_b, include_path);
             return res;
         }
         spa = spa->next;
@@ -687,6 +840,7 @@ cJSON* algo_classify_relationship(const FamilyGraph *graph, const char *id_a, co
             cJSON_AddStringToObject(res, "relationship", get_gender_label(vb->person->gender, "Son-in-law", "Daughter-in-law", "Child-in-law"));
             cJSON_AddNumberToObject(res, "degree", 2);
             cJSON_AddItemToObject(res, "common_ancestors", ca_list);
+            attach_path_if_requested(graph, res, id_a, id_b, include_path);
             return res;
         }
         cha = cha->next;
@@ -706,16 +860,38 @@ cJSON* algo_classify_relationship(const FamilyGraph *graph, const char *id_a, co
                 cJSON_AddStringToObject(res, "relationship", get_gender_label(vb->person->gender, "Brother-in-law", "Sister-in-law", "Sibling-in-law"));
                 cJSON_AddNumberToObject(res, "degree", 3);
                 cJSON_AddItemToObject(res, "common_ancestors", ca_list);
+                attach_path_if_requested(graph, res, id_a, id_b, include_path);
                 return res;
             }
         }
         v = v->next;
     }
 
-    // 9. Fallback via BFS path
+    // Spouse's Sibling (symmetric Brother-in-law / Sister-in-law)
+    spa = va->spouses;
+    while (spa) {
+        GraphVertex *spouse_v = spa->target;
+        if (spouse_v && spouse_v != vb) {
+            int sp_sib = 0;
+            Edge *sp_p = spouse_v->parents;
+            while (sp_p) {
+                if (graph_has_parent(vb, sp_p->target_id)) sp_sib++;
+                sp_p = sp_p->next;
+            }
+            if (sp_sib > 0) {
+                cJSON_AddStringToObject(res, "relationship", get_gender_label(vb->person->gender, "Brother-in-law", "Sister-in-law", "Sibling-in-law"));
+                cJSON_AddNumberToObject(res, "degree", 3);
+                cJSON_AddItemToObject(res, "common_ancestors", ca_list);
+                attach_path_if_requested(graph, res, id_a, id_b, include_path);
+                return res;
+            }
+        }
+        spa = spa->next;
+    }
+
+    // 9. Fallback via single BFS path call
     cJSON *path_obj = algo_find_relationship_path(graph, id_a, id_b);
-    int dist = cJSON_GetObjectItem(path_obj, "distance")->valueint;
-    cJSON_Delete(path_obj);
+    int dist = path_obj ? cJSON_GetObjectItem(path_obj, "distance")->valueint : -1;
 
     if (dist > 0) {
         char distant_buf[128];
@@ -728,11 +904,216 @@ cJSON* algo_classify_relationship(const FamilyGraph *graph, const char *id_a, co
     }
 
     cJSON_AddItemToObject(res, "common_ancestors", ca_list);
+    if (include_path && path_obj) {
+        cJSON *steps = cJSON_DetachItemFromObject(path_obj, "path");
+        cJSON_AddItemToObject(res, "path", steps ? steps : cJSON_CreateArray());
+    }
+    if (path_obj) cJSON_Delete(path_obj);
+    return res;
+}
+
+typedef struct ComponentMemberList {
+    char **ids;
+    char **names;
+    size_t count;
+    size_t cap;
+    char label[MAX_NAME_LEN];
+    char first_id[MAX_ID_LEN];
+} ComponentMemberList;
+
+static int compare_id_ptrs(const void *pa, const void *pb) {
+    const char *a = *(const char* const*)pa;
+    const char *b = *(const char* const*)pb;
+    return strcmp(a, b);
+}
+
+static int compare_components(const void *pa, const void *pb) {
+    const ComponentMemberList *a = (const ComponentMemberList*)pa;
+    const ComponentMemberList *b = (const ComponentMemberList*)pb;
+    if (a->count != b->count) {
+        return (b->count > a->count) ? 1 : -1;
+    }
+    return strcmp(a->first_id, b->first_id);
+}
+
+static void extract_surname_token(const char *name, char *out, size_t out_len) {
+    if (!out || out_len == 0) return;
+    out[0] = '\0';
+    if (!name || !name[0]) return;
+
+    size_t len = strlen(name);
+    while (len > 0 && (name[len - 1] == ' ' || name[len - 1] == '\t')) {
+        len--;
+    }
+    if (len == 0) return;
+
+    size_t start = len;
+    while (start > 0 && name[start - 1] != ' ' && name[start - 1] != '\t') {
+        start--;
+    }
+    size_t tok_len = len - start;
+    if (tok_len >= out_len) tok_len = out_len - 1;
+    memcpy(out, name + start, tok_len);
+    out[tok_len] = '\0';
+}
+
+static void derive_component_label(ComponentMemberList *comp) {
+    if (!comp || comp->count == 0) return;
+
+    // Pick most common last name (ignoring trailing whitespace) across cluster members
+    char best_surname[MAX_NAME_LEN] = {0};
+    size_t best_freq = 0;
+
+    for (size_t i = 0; i < comp->count; i++) {
+        char cand[MAX_NAME_LEN];
+        extract_surname_token(comp->names[i], cand, sizeof(cand));
+        if (!cand[0]) continue;
+
+        size_t freq = 0;
+        for (size_t j = 0; j < comp->count; j++) {
+            char ocand[MAX_NAME_LEN];
+            extract_surname_token(comp->names[j], ocand, sizeof(ocand));
+            if (ocand[0] && strcasecmp(cand, ocand) == 0) freq++;
+        }
+        if (freq > best_freq || (freq == best_freq && best_surname[0] && strcmp(cand, best_surname) < 0)) {
+            best_freq = freq;
+            strncpy(best_surname, cand, sizeof(best_surname) - 1);
+            best_surname[sizeof(best_surname) - 1] = '\0';
+        }
+    }
+
+    if (best_surname[0]) {
+        strncpy(comp->label, best_surname, sizeof(comp->label) - 1);
+    } else if (comp->names[0] && comp->names[0][0]) {
+        strncpy(comp->label, comp->names[0], sizeof(comp->label) - 1);
+    } else {
+        snprintf(comp->label, sizeof(comp->label), "Family");
+    }
+}
+
+cJSON* algo_get_components_json(const FamilyGraph *graph) {
+    cJSON *res = cJSON_CreateObject();
+    cJSON *clusters_arr = cJSON_CreateArray();
+
+    if (!graph || graph->vertex_count == 0) {
+        cJSON_AddNumberToObject(res, "cluster_count", 0);
+        cJSON_AddItemToObject(res, "clusters", clusters_arr);
+        return res;
+    }
+
+    HashMap *visited = hashmap_create(127);
+    Queue *q = queue_create();
+    ComponentMemberList *comps = (ComponentMemberList*)calloc(graph->vertex_count, sizeof(ComponentMemberList));
+    size_t comp_count = 0;
+
+    if (!visited || !q || !comps) {
+        if (visited) hashmap_destroy(visited, false);
+        if (q) queue_destroy(q, false);
+        if (comps) free(comps);
+        cJSON_AddNumberToObject(res, "cluster_count", 0);
+        cJSON_AddItemToObject(res, "clusters", clusters_arr);
+        return res;
+    }
+
+    GraphVertex *v = graph->vertices_head;
+    while (v) {
+        if (v->person && !hashmap_contains(visited, v->person->id)) {
+            ComponentMemberList *comp = &comps[comp_count++];
+            comp->cap = 8;
+            comp->ids = (char**)malloc(comp->cap * sizeof(char*));
+            comp->names = (char**)malloc(comp->cap * sizeof(char*));
+            comp->count = 0;
+
+            hashmap_put(visited, v->person->id, (void*)1);
+            queue_enqueue(q, v);
+
+            while (!queue_is_empty(q)) {
+                GraphVertex *curr = (GraphVertex*)queue_dequeue(q);
+                if (!curr || !curr->person) continue;
+
+                if (comp->count >= comp->cap) {
+                    size_t new_cap = comp->cap * 2;
+                    char **n_ids = (char**)realloc(comp->ids, new_cap * sizeof(char*));
+                    char **n_names = (char**)realloc(comp->names, new_cap * sizeof(char*));
+                    if (!n_ids || !n_names) {
+                        if (n_ids) comp->ids = n_ids;
+                        if (n_names) comp->names = n_names;
+                        break;
+                    }
+                    comp->ids = n_ids;
+                    comp->names = n_names;
+                    comp->cap = new_cap;
+                }
+
+                comp->ids[comp->count] = curr->person->id;
+                comp->names[comp->count] = curr->person->name;
+                comp->count++;
+
+                // Traverse parents, children, and spouses (undirected connectivity)
+                Edge *lists[3] = { curr->parents, curr->children, curr->spouses };
+                for (int li = 0; li < 3; li++) {
+                    Edge *e = lists[li];
+                    while (e) {
+                        if (e->target && e->target->person && !hashmap_contains(visited, e->target->person->id)) {
+                            hashmap_put(visited, e->target->person->id, (void*)1);
+                            queue_enqueue(q, e->target);
+                        }
+                        e = e->next;
+                    }
+                }
+            }
+
+            if (comp->count > 1) {
+                qsort(comp->ids, comp->count, sizeof(char*), compare_id_ptrs);
+            }
+            if (comp->count > 0) {
+                strncpy(comp->first_id, comp->ids[0], MAX_ID_LEN - 1);
+            }
+            derive_component_label(comp);
+        }
+        v = v->next;
+    }
+
+    if (comp_count > 1) {
+        qsort(comps, comp_count, sizeof(ComponentMemberList), compare_components);
+    }
+
+    for (size_t i = 0; i < comp_count; i++) {
+        cJSON *c_obj = cJSON_CreateObject();
+        cJSON_AddNumberToObject(c_obj, "cluster_id", (int)(i + 1));
+        cJSON_AddStringToObject(c_obj, "label", comps[i].label);
+        cJSON_AddNumberToObject(c_obj, "member_count", (int)comps[i].count);
+
+        cJSON *ids_arr = cJSON_CreateArray();
+        for (size_t j = 0; j < comps[i].count; j++) {
+            cJSON_AddItemToArray(ids_arr, cJSON_CreateString(comps[i].ids[j]));
+        }
+        cJSON_AddItemToObject(c_obj, "member_ids", ids_arr);
+        cJSON_AddItemToArray(clusters_arr, c_obj);
+
+        free(comps[i].ids);
+        free(comps[i].names);
+    }
+
+    free(comps);
+    queue_destroy(q, false);
+    hashmap_destroy(visited, false);
+
+    cJSON_AddNumberToObject(res, "cluster_count", (int)comp_count);
+    cJSON_AddItemToObject(res, "clusters", clusters_arr);
     return res;
 }
 
 bool algo_detect_cycle(const FamilyGraph *graph, const char *parent_id, const char *child_id) {
     if (!graph || !parent_id || !child_id) return false;
+
+    char norm_parent[MAX_ID_LEN];
+    char norm_child[MAX_ID_LEN];
+    person_normalize_id(parent_id, norm_parent, sizeof(norm_parent));
+    person_normalize_id(child_id, norm_child, sizeof(norm_child));
+    parent_id = norm_parent;
+    child_id = norm_child;
+
     if (strcmp(parent_id, child_id) == 0) return true;
 
     // Use iterative DFS with custom Stack to see if parent_id is reachable from child_id

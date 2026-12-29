@@ -12,6 +12,8 @@ const state = {
     people: [],
     parentChildEdges: [],
     spouseEdges: [],
+    clusters: [],
+    activeClusterId: 'all',
     selectedPersonId: null,
     highlightMode: null, // 'ancestors' | 'descendants' | null
     highlightedNodeIds: new Set(),
@@ -98,6 +100,7 @@ function switchTab(tabName) {
         }, 50);
     } else if (tabName === 'dashboard') {
         fetchStats();
+        fetchComponents();
     } else if (tabName === 'visualizer' && typeof vizRefreshOnShow === 'function') {
         vizRefreshOnShow();
     }
@@ -108,7 +111,8 @@ async function loadAllData() {
     try {
         await Promise.all([
             fetchFamilyTree(),
-            fetchStats()
+            fetchStats(),
+            fetchComponents()
         ]);
         updateServerStatus(true);
     } catch (err) {
@@ -116,6 +120,104 @@ async function loadAllData() {
         updateServerStatus(false);
         showToast('Unable to reach KinGraph C server at ' + API_BASE, 'error');
     }
+}
+
+async function fetchComponents() {
+    try {
+        const res = await fetch(`${API_BASE}/api/components`);
+        if (!res.ok) return;
+        const data = await res.json();
+        state.clusters = data.clusters || [];
+
+        if (state.activeClusterId !== 'all' &&
+            !state.clusters.some(c => String(c.cluster_id) === String(state.activeClusterId))) {
+            state.activeClusterId = 'all';
+        }
+
+        renderClustersCard();
+        populateClusterFilter();
+        renderTreeSvg();
+    } catch (e) {
+        console.warn('Components fetch skipped:', e);
+    }
+}
+
+function renderClustersCard() {
+    const badge = document.getElementById('clusterCountBadge');
+    const list = document.getElementById('clustersList');
+    if (!badge || !list) return;
+
+    const count = state.clusters.length;
+    badge.innerText = `${count} Cluster${count === 1 ? '' : 's'}`;
+
+    if (count === 0) {
+        list.innerHTML = '<span class="text-muted">No families recorded yet. Add a member to start your first cluster.</span>';
+        return;
+    }
+
+    list.innerHTML = state.clusters.map(c => {
+        const isActive = String(state.activeClusterId) === String(c.cluster_id);
+        return `
+            <button type="button" class="cluster-chip${isActive ? ' active' : ''}" onclick="viewClusterInTree(${c.cluster_id})" title="Open Cluster ${c.cluster_id} in Tree Studio">
+                <span class="cluster-chip-id">C${c.cluster_id}</span>
+                <span>${escapeHtml(c.label)}</span>
+                <span class="cluster-chip-count">${c.member_count}</span>
+            </button>
+        `;
+    }).join('');
+}
+
+function populateClusterFilter() {
+    const sel = document.getElementById('treeClusterFilter');
+    if (!sel) return;
+
+    const current = String(state.activeClusterId || 'all');
+    let html = `<option value="all">All Clusters (${state.clusters.length})</option>`;
+    state.clusters.forEach(c => {
+        html += `<option value="${c.cluster_id}">Cluster ${c.cluster_id}: ${escapeHtml(c.label)} (${c.member_count})</option>`;
+    });
+    sel.innerHTML = html;
+    sel.value = Array.from(sel.options).some(o => o.value === current) ? current : 'all';
+    state.activeClusterId = sel.value;
+}
+
+function onClusterFilterChange(clusterId) {
+    state.activeClusterId = clusterId || 'all';
+    renderClustersCard();
+    renderTreeSvg();
+    fitView();
+}
+
+function viewClusterInTree(clusterId) {
+    state.activeClusterId = String(clusterId);
+    populateClusterFilter();
+    renderClustersCard();
+    switchTab('tree');
+    renderTreeSvg();
+}
+
+function getFilteredTreeData() {
+    if (state.activeClusterId === 'all' || !state.clusters.length) {
+        return {
+            people: state.people,
+            parentChildEdges: state.parentChildEdges,
+            spouseEdges: state.spouseEdges
+        };
+    }
+    const cluster = state.clusters.find(c => String(c.cluster_id) === String(state.activeClusterId));
+    if (!cluster) {
+        return {
+            people: state.people,
+            parentChildEdges: state.parentChildEdges,
+            spouseEdges: state.spouseEdges
+        };
+    }
+    const memberSet = new Set(cluster.member_ids || []);
+    return {
+        people: state.people.filter(p => memberSet.has(p.id)),
+        parentChildEdges: state.parentChildEdges.filter(e => memberSet.has(e.parent_id) && memberSet.has(e.child_id)),
+        spouseEdges: state.spouseEdges.filter(e => memberSet.has(e.person_a) && memberSet.has(e.person_b))
+    };
 }
 
 function updateServerStatus(online) {
@@ -188,6 +290,16 @@ function renderTreeSvg() {
         return;
     }
 
+    const filtered = getFilteredTreeData();
+    const treePeople = filtered.people;
+    const treePcEdges = filtered.parentChildEdges;
+    const treeSpEdges = filtered.spouseEdges;
+
+    if (treePeople.length === 0) {
+        group.innerHTML = '<text x="100" y="100" fill="#94a3b8" font-size="16">No members in this cluster.</text>';
+        return;
+    }
+
     // Node layout constants
     const cardWidth = 180;
     const cardHeight = 85;
@@ -196,7 +308,7 @@ function renderTreeSvg() {
 
     // 1. Group people by generation
     const genMap = new Map();
-    state.people.forEach(p => {
+    treePeople.forEach(p => {
         const gen = p.generation || 1;
         if (!genMap.has(gen)) genMap.set(gen, []);
         genMap.get(gen).push(p);
@@ -221,7 +333,7 @@ function renderTreeSvg() {
             visitedInGen.add(p.id);
 
             // Find spouse in same generation
-            const spEdge = state.spouseEdges.find(s => 
+            const spEdge = treeSpEdges.find(s => 
                 (s.person_a === p.id && list.some(x => x.id === s.person_b)) ||
                 (s.person_b === p.id && list.some(x => x.id === s.person_a))
             );
@@ -260,7 +372,7 @@ function renderTreeSvg() {
     });
 
     // 4. Render Parent-Child Edges (Bezier curves)
-    state.parentChildEdges.forEach(edge => {
+    treePcEdges.forEach(edge => {
         const pPos = positions.get(edge.parent_id);
         const cPos = positions.get(edge.child_id);
         if (!pPos || !cPos) return;
@@ -291,7 +403,7 @@ function renderTreeSvg() {
     });
 
     // 5. Render Spouse Edges (Horizontal dashed line)
-    state.spouseEdges.forEach(edge => {
+    treeSpEdges.forEach(edge => {
         const posA = positions.get(edge.person_a);
         const posB = positions.get(edge.person_b);
         if (!posA || !posB) return;
@@ -309,7 +421,7 @@ function renderTreeSvg() {
     });
 
     // 6. Render Person Node Cards
-    state.people.forEach(person => {
+    treePeople.forEach(person => {
         const pos = positions.get(person.id);
         if (!pos) return;
 
@@ -752,7 +864,8 @@ async function selectPerson(personId, options = {}) {
         }
 
         // Children list
-        const cList = document.getElementById('inspChildrenList');
+        // Check `exportTreeSvg` empty check / `createUnknownParentPlaceholder` uses normalized IDs
+    const cList = document.getElementById('inspChildrenList');
         document.getElementById('inspChildCount').innerText = (data.children || []).length;
         if (!data.children || data.children.length === 0) {
             cList.innerHTML = '<span class="text-muted">No descendants recorded</span>';
@@ -970,13 +1083,14 @@ async function analyzeRelationship() {
                     if (relName === 'parent_of') relName = 'Parent of ➔';
                     else if (relName === 'child_of') relName = 'Child of ➔';
                     else if (relName === 'spouse_of') relName = 'Spouse of ⇄';
+                    else if (relName === 'self') relName = 'Self';
 
                     edgeHtml = `<div class="path-step-edge"><span>${relName}</span></div>`;
                 }
                 return `
-                    <div class="path-step-node" onclick="selectPersonAndInspect('${step.node_id}')">
-                        <span class="step-name">${step.node_name}</span>
-                        <span class="step-id">${step.node_id}</span>
+                    <div class="path-step-node" onclick="selectPersonAndInspect('${escapeJsArg(step.node_id)}')">
+                        <span class="step-name">${escapeHtml(step.node_name)}</span>
+                        <span class="step-id">${escapeHtml(step.node_id)}</span>
                     </div>
                     ${edgeHtml}
                 `;
@@ -990,11 +1104,11 @@ async function analyzeRelationship() {
         } else {
             caGrid.innerHTML = data.common_ancestors.map(ca => `
                 <div class="common-ancestor-card">
-                    <div class="ca-name">${ca.name}</div>
-                    <div class="badge badge-purple">${ca.id}</div>
+                    <div class="ca-name">${escapeHtml(ca.name)}</div>
+                    <div class="badge badge-purple">${escapeHtml(ca.id)}</div>
                     <div class="ca-distance mt-2">
-                        <span>Distance: ${ca.total_distance} steps</span><br>
-                        <small class="text-muted">(${ca.distance_from_a} from A &bull; ${ca.distance_from_b} from B)</small>
+                        <span>Distance: ${Number(ca.total_distance) || 0} steps</span><br>
+                        <small class="text-muted">(${Number(ca.distance_from_a) || 0} from A &bull; ${Number(ca.distance_from_b) || 0} from B)</small>
                     </div>
                 </div>
             `).join('');
@@ -1029,14 +1143,14 @@ function renderRosterTable(filterText = '') {
 
     tbody.innerHTML = filtered.map(p => `
         <tr>
-            <td><strong class="font-mono text-accent">${p.id}</strong></td>
-            <td><strong>${p.name}</strong></td>
-            <td>${p.gender || 'Unknown'}</td>
-            <td>${p.birth_year ? p.birth_year : '?'}${p.death_year > 0 ? ' – ' + p.death_year : ''}</td>
-            <td><span class="badge badge-purple">Gen ${p.generation || 1}</span></td>
+            <td><strong class="font-mono text-accent">${escapeHtml(p.id)}</strong></td>
+            <td><strong>${escapeHtml(p.name)}</strong></td>
+            <td>${escapeHtml(p.gender || 'Unknown')}</td>
+            <td>${p.birth_year ? Number(p.birth_year) : '?'}${p.death_year > 0 ? ' – ' + Number(p.death_year) : ''}</td>
+            <td><span class="badge badge-purple">Gen ${Number(p.generation) || 1}</span></td>
             <td>${p.death_year > 0 ? '<span class="badge badge-danger">Deceased</span>' : (p.is_living ? '<span class="badge badge-success">Living</span>' : 'Unknown')}</td>
             <td>
-                <button class="btn btn-secondary btn-sm" onclick="selectPersonAndInspect('${p.id}')">View in Tree</button>
+                <button class="btn btn-secondary btn-sm" onclick="selectPersonAndInspect('${escapeJsArg(p.id)}')">View in Tree</button>
             </td>
         </tr>
     `).join('');
@@ -1111,6 +1225,15 @@ function shareParent(idA, idB) {
     const pA = getParentsOf(idA);
     const pB = new Set(getParentsOf(idB));
     return pA.some(pid => pB.has(pid));
+}
+
+function shareChild(idA, idB) {
+    if (!idA || !idB) return false;
+    const cA = new Set();
+    state.parentChildEdges.forEach(e => {
+        if (e.parent_id === idA) cA.add(e.child_id);
+    });
+    return state.parentChildEdges.some(e => e.parent_id === idB && cA.has(e.child_id));
 }
 
 function getAncestorsSet(id) {
@@ -1228,7 +1351,7 @@ function validateAddMemberSelection() {
     const p1Id = p1Sel.value;
     const p2Id = p2Sel.value;
     const spId = spSel.value;
-    const newId = idEl ? idEl.value.trim() : '';
+    const newId = idEl ? idEl.value.trim().toUpperCase() : '';
     const birthYear = birthEl ? (parseInt(birthEl.value, 10) || 0) : 0;
     const deathYear = deathEl ? (parseInt(deathEl.value, 10) || 0) : 0;
 
@@ -1262,6 +1385,15 @@ function validateAddMemberSelection() {
             markOptionDisabled(spSel, ancId, 'Ancestor via Parent 2');
         });
     }
+    // Existing children of either selected parent are siblings and cannot be spouse
+    if (p1Id || p2Id) {
+        state.parentChildEdges.forEach(e => {
+            if ((p1Id && e.parent_id === p1Id) || (p2Id && e.parent_id === p2Id)) {
+                blockedSpouses.add(e.child_id);
+                markOptionDisabled(spSel, e.child_id, 'Sibling via selected parent');
+            }
+        });
+    }
 
     const errors = [];
     if (newId && !/^[A-Za-z0-9_-]+$/.test(newId)) {
@@ -1275,6 +1407,12 @@ function validateAddMemberSelection() {
     }
     if (p1Id && p2Id && p1Id === p2Id) {
         errors.push('Parent 1 and Parent 2 cannot be the same person.');
+    } else if (p1Id && p2Id) {
+        if (shareParent(p1Id, p2Id)) {
+            errors.push(`${getPersonLabel(p1Id)} and ${getPersonLabel(p2Id)} share a parent (siblings) and cannot be selected as co-parents.`);
+        } else if (findParentChildPath(p1Id, p2Id) || findParentChildPath(p2Id, p1Id)) {
+            errors.push(`${getPersonLabel(p1Id)} and ${getPersonLabel(p2Id)} are in a direct ancestor-descendant line and cannot be selected as co-parents.`);
+        }
     }
     if (spId && (spId === p1Id || spId === p2Id)) {
         errors.push(`A parent (${getPersonLabel(spId)}) cannot also be selected as the spouse.`);
@@ -1351,7 +1489,7 @@ async function handleAddMemberSubmit(e) {
 
     const deathVal = parseInt(document.getElementById('newDeath').value, 10) || 0;
     const payload = {
-        id: document.getElementById('newId').value.trim(),
+        id: document.getElementById('newId').value.trim().toUpperCase(),
         name: document.getElementById('newName').value.trim(),
         gender: document.getElementById('newGender').value,
         birth_year: parseInt(document.getElementById('newBirth').value, 10) || 0,
@@ -1382,6 +1520,13 @@ async function handleAddMemberSubmit(e) {
         closeModal('addMemberModal');
         showToast(`Created family member: ${payload.name} (${payload.id})`, 'success');
         await loadAllData();
+        // If Tree Studio is filtered to another cluster, reveal all clusters so the new member is visible
+        if (state.activeClusterId !== 'all' && !getFilteredTreeData().people.some(p => p.id === payload.id)) {
+            state.activeClusterId = 'all';
+            populateClusterFilter();
+            renderClustersCard();
+            renderTreeSvg();
+        }
         selectPerson(payload.id);
     } catch (err) {
         showToast(err.message, 'error');
@@ -1487,6 +1632,19 @@ function validateConnectSelection() {
 
         const existingParents = getParentsOf(bId);
         const parentsToAdd = a2Id ? [aId, a2Id] : [aId];
+        const allCandidateParents = [...new Set([...existingParents, ...parentsToAdd.filter(Boolean)])];
+
+        for (let i = 0; i < allCandidateParents.length; i++) {
+            for (let j = i + 1; j < allCandidateParents.length; j++) {
+                const pA = allCandidateParents[i];
+                const pB = allCandidateParents[j];
+                if (shareParent(pA, pB)) {
+                    errors.push(`⛔ Invalid relationship: ${getPersonLabel(pA)} and ${getPersonLabel(pB)} share a parent (siblings) and cannot be co-parents.`);
+                } else if (findParentChildPath(pA, pB) || findParentChildPath(pB, pA)) {
+                    errors.push(`⛔ Invalid relationship: ${getPersonLabel(pA)} and ${getPersonLabel(pB)} are in a direct ancestor-descendant line and cannot be co-parents.`);
+                }
+            }
+        }
 
         parentsToAdd.forEach(pid => {
             if (!pid || pid === bId) return;
@@ -1494,6 +1652,8 @@ function validateConnectSelection() {
                 errors.push(`⚠ Duplicate link: ${getPersonLabel(pid)} is already recorded as a parent of ${getPersonLabel(bId)}.`);
             } else if (areSpouses(pid, bId)) {
                 errors.push(`⛔ Invalid relationship: ${getPersonLabel(pid)} and ${getPersonLabel(bId)} are already spouses. A spouse cannot be a parent.`);
+            } else if (shareChild(pid, bId)) {
+                errors.push(`⛔ Invalid relationship: ${getPersonLabel(pid)} and ${getPersonLabel(bId)} share a common child (co-parents) and cannot be parent and child.`);
             } else if (shareParent(pid, bId)) {
                 errors.push(`⛔ Invalid relationship: ${getPersonLabel(pid)} and ${getPersonLabel(bId)} share a parent (siblings).`);
             } else {
@@ -1575,7 +1735,9 @@ function updateConnectFormLabels() {
     document.getElementById('lblConnectB').innerText = isParentChild ? 'Child (Descendant)' : 'Person B';
     const p2Group = document.getElementById('connectParent2Group');
     const selA2 = document.getElementById('connectPersonA2');
+    const unkBtn = document.getElementById('btnConnectUnknownParent');
     if (p2Group) p2Group.style.display = isParentChild ? 'block' : 'none';
+    if (unkBtn) unkBtn.style.display = isParentChild ? 'inline-flex' : 'none';
     if (!isParentChild && selA2) selA2.value = '';
     validateConnectSelection();
 }
@@ -1780,6 +1942,64 @@ async function loadFromDisk() {
         await loadAllData();
     } catch (err) {
         showToast('Load error: ' + err.message, 'error');
+    }
+}
+
+async function createUnknownParentPlaceholder(targetSelectId) {
+    let idx = 1;
+    let candidate = 'UNK-01';
+    while (state.people.some(p => p.id.toUpperCase() === candidate)) {
+        idx++;
+        candidate = `UNK-${idx < 10 ? '0' : ''}${idx}`;
+    }
+
+    const payload = {
+        id: candidate,
+        name: `Unknown Parent (${candidate})`,
+        gender: 'Unknown',
+        birth_year: 0,
+        death_year: 0,
+        is_living: 0,
+        bio: 'Placeholder node created to link siblings or incomplete lineages.'
+    };
+
+    try {
+        const res = await fetch(`${API_BASE}/api/person`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            throw new Error(data.error || 'Failed to create placeholder parent.');
+        }
+
+        await loadAllData();
+        const sel = document.getElementById(targetSelectId);
+        if (sel) {
+            sel.value = candidate;
+            sel.dispatchEvent(new Event('change'));
+        }
+        showToast(`Created placeholder ${candidate} — link siblings under this node anytime.`, 'success');
+    } catch (err) {
+        showToast('Placeholder error: ' + err.message, 'error');
+    }
+}
+
+async function clearFamilyGraph() {
+    if (!confirm('Clear the current family graph in memory to start completely blank?\n\nTip: Your saved files on disk are untouched until you click Save to Disk.')) {
+        return;
+    }
+    try {
+        const res = await fetch(`${API_BASE}/api/clear`, { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || 'Clear failed');
+        state.activeClusterId = 'all';
+        clearTreeSelection();
+        await loadAllData();
+        showToast('Graph cleared. Ready to start building from scratch!', 'success');
+    } catch (err) {
+        showToast('Clear error: ' + err.message, 'error');
     }
 }
 

@@ -60,18 +60,19 @@ bool hashmap_put(HashMap *map, const char *key, void *value) {
     size_t index = h % map->capacity;
 
     HashEntry *entry = map->buckets[index];
-    if (entry != NULL) {
-        // A bucket collision occurred (another entry already resides at this index)
-        map->collisions++;
-    }
 
-    // Traverse chain to see if key already exists (update scenario)
+    // Traverse chain first to see if key already exists (update scenario)
     while (entry) {
         if (strcmp(entry->key, key) == 0) {
-            entry->value = value; // update existing
+            entry->value = value; // update existing (not a collision)
             return true;
         }
         entry = entry->next;
+    }
+
+    // Only count a collision when inserting a genuinely new key into a non-empty bucket
+    if (map->buckets[index] != NULL) {
+        map->collisions++;
     }
 
     // Key not found in chain, insert new node at head of chain

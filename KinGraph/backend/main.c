@@ -51,6 +51,7 @@ int main(int argc, char *argv[]) {
     if (!loaded || g_graph->vertex_count == 0) {
         printf("No persistent database found. Loading initial sample family tree ('Montgomery-Sterling Dynasty')...\n");
         storage_load_sample_dataset(g_graph);
+        storage_save(g_graph, NULL, NULL);
     } else {
         printf("Loaded %zu family members and %zu relationships from disk.\n", 
                g_graph->vertex_count, g_graph->edge_count_parent_child + g_graph->edge_count_spouse);

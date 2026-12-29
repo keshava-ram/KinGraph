@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="KinGraph/frontend/favicon.svg" alt="KinGraph Logo" width="76" height="76"/>
+
 # KinGraph
 
 ### *Map your family, not just a tree.*
@@ -8,7 +10,7 @@ A full-stack family graph & kinship analysis studio powered from scratch by **ha
 
 ![C](https://img.shields.io/badge/Backend-C99%2FC11-c84b31?style=for-the-badge&logo=c&logoColor=white)
 ![DSA](https://img.shields.io/badge/DSA-Graph%20%7C%20HashMap%20%7C%20BFS%20%7C%20DFS-245580?style=for-the-badge)
-![Tests](https://img.shields.io/badge/Automated%20Tests-79%20Passing-2a6f4e?style=for-the-badge)
+![Tests](https://img.shields.io/badge/Automated%20Tests-114%20Passing-2a6f4e?style=for-the-badge)
 ![Dependencies](https://img.shields.io/badge/Runtime%20Deps-Zero-c2841b?style=for-the-badge)
 
 [Quick Start](#quick-start) • [Screenshots](#screenshots) • [Why a Graph?](#why-a-graph-and-not-a-plain-tree) • [Under the Hood (DSA)](#under-the-hood-c-data-structures--algorithms) • [API](#http-rest-api)
@@ -50,9 +52,9 @@ Most family tree apps pretend every person only ever connects cleanly downwards 
 ## What You Can Do With It
 
 1. **Overview (`#tab-home`)** — Interactive mini family preview where clicking any card jumps straight into Tree Studio with a smooth camera glide.
-2. **Dashboard (`#tab-dashboard`)** — Live vertex/edge counts, generation depth, searchable family roster, flat-file persistence controls (**Save to Disk**, **Reload Files**, **Reset Sample**), and live **DJB2 Hash Table telemetry** (bucket capacity, collisions, max chain length, load factor).
-3. **Tree Studio (`#tab-tree`)** — Interactive SVG plotter canvas with drag-pan, wheel-zoom, auto-fit camera glide, `3px` generation color accents, dashed borders for historical/deceased records, one-click **Export SVG** (`kingraph-tree.svg`), and an Inspector panel to trace **Ancestors (Iterative DFS)**, **Descendants (Queue BFS)**, edit details, or unlink relationships.
-4. **Kinship Explorer (`#tab-explorer`)** — Pick any two people to get their exact kinship label (from *Parent* and *Half-Sibling* to *First Cousin* and *In-laws*), degrees of separation, **Shortest Unweighted BFS Path**, and shared **Lowest Common Ancestors (LCA)**.
+2. **Dashboard (`#tab-dashboard`)** — Live vertex/edge counts, generation depth, **Family Clusters** strip (undirected BFS connected components — run multiple unrelated families side by side), searchable roster, flat-file persistence controls (**Save to Disk**, **Reload Files**, **Reset Sample**, **Start Blank**), and live **DJB2 Hash Table telemetry** (bucket capacity, collisions, max chain length, load factor).
+3. **Tree Studio (`#tab-tree`)** — Interactive SVG plotter canvas with drag-pan, wheel-zoom, auto-fit camera glide, a **Cluster Filter** dropdown, `3px` generation color accents, dashed borders for historical/deceased records, one-click **Export SVG** (`kingraph-tree.svg` with theme styles inlined), and an Inspector panel to trace **Ancestors (Iterative DFS)**, **Descendants (Queue BFS)**, edit details, or unlink relationships. Plus a **`+ Unknown Parent`** (`UNK-XX`) shortcut in the modals when someone's lineage isn't fully known yet.
+4. **Kinship Explorer (`#tab-explorer`)** — Pick any two people to get their exact kinship label (from *Parent*, *Sibling*, and *Half-Sibling* to *Great-Grandparent/Child*, *First Cousin Once Removed*, *Second Cousin*, and symmetric *In-laws*), degrees of separation, **Shortest Unweighted BFS Path**, and sorted shared **Lowest Common Ancestors (LCA)**.
 5. **DSA Architecture (`#tab-dsa`)** — Live **C Traversal Trace Inspector** showing the exact `Stack` / `Queue` push/pop/enqueue/dequeue logs emitted by the C backend for your latest query.
 6. **Visualizer (`#tab-visualizer`)** — An independent, step-by-step animated sandbox with **Play / Pause / Step Back / Step Next**, speed slider, and a **Demo Sample (10 Nodes) / Live Family Graph** toggle across all 6 core algorithms (including live DJB2 `% 127` collision chaining).
 
@@ -65,7 +67,8 @@ Most family tree apps pretend every person only ever connects cleanly downwards 
 | **Two parents per child** | Needs node duplication or awkward hacks | Each `GraphVertex` is allocated once; `parents` & `children` adjacency lists support 2-parent convergence cleanly |
 | **Marriage / partnership** | Confuses parent-child hierarchy | Stored in a separate bidirectional `spouses` adjacency list so generations stay aligned |
 | **Ancestral loops** | Easy to break into infinite recursion | BFS/DFS reachability check runs before adding any parent-child edge (`algo_detect_cycle` / `is_reachable_parent_to_child`) |
-| **Multiple families** | Forced into one single root | Naturally handles a **Forest** of disconnected families (and bridges them automatically if two families marry) |
+| **Multiple families** | Forced into one single root | Naturally handles a **Forest** of disconnected family clusters (`GET /api/components`), lets you filter them in Tree Studio, and merges two clusters automatically if their members marry |
+| **Incomplete history** | Breaks if you don't know a parent | One-click **`+ Unknown Parent`** (`UNK-XX`) placeholders let siblings stay connected, and 1-known-parent siblings aren't falsely flagged as *Half-Siblings* |
 
 ---
 
@@ -79,9 +82,9 @@ Everything lives in [`KinGraph/backend/`](KinGraph/backend) and is written manua
 | **Chained Hash Table** | `hashmap.h`, `hashmap.c` | `DJB2` string hashing (`hash * 33 + c`) across `127` buckets with linked-list collision chaining for ID → `GraphVertex*` lookup | $O(1)$ avg lookup |
 | **Dynamic FIFO Queue** | `queue.h`, `queue.c` | Linked-list queue powering BFS generation leveling, descendant exploration, and shortest kinship paths | $O(1)$ enqueue/dequeue |
 | **Dynamic LIFO Stack** | `stack.h`, `stack.c` | Linked-list stack powering iterative DFS ancestry tracing & cycle checks without recursion overflow | $O(1)$ push/pop |
-| **Graph & Kinship Engine** | `algorithms.h`, `algorithms.c` | BFS generation ranking, iterative DFS ancestors, BFS descendants, shortest path, LCA set intersection, and 12+ kinship classifiers | $O(V + E)$ traversal |
-| **Integrity & Guardrails** | `person.c`, `graph.c` | Enforces max 2 biological parents, blocks parent/ancestor/sibling marriages, catches birth/death timeline paradoxes, and cascades deletes cleanly | $O(V + E)$ check |
-| **HTTP Server & Persistence** | `server.c`, `storage.c`, `main.c` | Multi-threaded HTTP/JSON server (`pthread` + `pthread_mutex_t`, POSIX sockets + Windows Winsock2) + `.dat` flat-file persistence | $O(V + E)$ save/load |
+| **Graph & Kinship Engine** | `algorithms.h`, `algorithms.c` | BFS generation ranking, connected-component clusters, iterative DFS ancestors, BFS descendants, shortest path, sorted LCA intersection, and symmetric kinship classifiers | $O(V + E)$ traversal |
+| **Integrity & Guardrails** | `person.c`, `graph.c` | Auto-uppercases IDs (`p01` → `P01`), enforces max 2 parents, blocks ancestor/sibling/co-parent/marriage-before-parents loops, validates `1000..2030` lifespans & delimiters, and cascades deletes cleanly | $O(V + E)$ check |
+| **HTTP Server & Persistence** | `server.c`, `storage.c`, `main.c` | Multi-threaded HTTP/JSON server (`pthread` + `pthread_mutex_t`, POSIX + Winsock2) with read timeouts, traversal protection, `413` size guards, and atomic `.dat` save/load | $O(V + E)$ save/load |
 
 ---
 
@@ -94,7 +97,7 @@ Everything lives in [`KinGraph/backend/`](KinGraph/backend) and is written manua
 git clone https://github.com/keshava-ram/KinGraph.git
 cd KinGraph
 
-# 2. Run all 79 automated C DSA & edge-case tests
+# 2. Run all 114 automated C DSA & edge-case tests
 make test
 
 # 3. Build and start the server (or use `make CC=gcc run` for GCC)
@@ -112,7 +115,7 @@ Then open **`http://localhost:8080`** in your browser.
 ```powershell
 cd KinGraph
 
-# 1. Compile and run the 79-test C suite
+# 1. Compile and run the 114-test C suite
 gcc -Wall -Wextra -O2 -pthread -Ibackend backend/person.c backend/hashmap.c backend/queue.c backend/stack.c backend/graph.c backend/algorithms.c backend/storage.c backend/cJSON.c backend/test_dsa.c -o kingraph_test.exe
 .\kingraph_test.exe
 
@@ -139,7 +142,8 @@ Open **`http://localhost:8080`** in your browser! *(Tip: Pass `--port 8081` if `
 | `/api/ancestors?id=...` | `GET` | Ancestors list + live iterative DFS `Stack` trace |
 | `/api/descendants?id=...` | `GET` | Descendants list + live BFS `Queue` trace |
 | `/api/relationship?a=&b=` | `GET` | Kinship verdict, degrees, shortest BFS path, and shared LCAs |
-| `/api/save` · `/api/load` · `/api/reset` | `POST` | Persist to `.dat` files, reload from disk, or reset the sample dynasty |
+| `/api/components` | `GET` | Undirected BFS breakdown of disconnected family clusters |
+| `/api/save` · `/api/load` · `/api/reset` · `/api/clear` | `POST` | Atomic save/reload to `.dat` files, reset sample dynasty, or clear graph to start blank |
 
 **Quick `curl` check:**
 ```bash
@@ -169,9 +173,10 @@ KinGraph/
     │   ├── storage.c / .h      # Pipe-delimited flat-file persistence
     │   ├── server.c / .h       # Multi-threaded C HTTP server (POSIX + Winsock2)
     │   ├── cJSON.c / .h        # Lightweight C JSON parser/serializer (Dave Gamble)
-    │   ├── test_dsa.c          # 79-test automated C unit & integration suite
+    │   ├── test_dsa.c          # 114-test automated C unit & integration suite
     │   └── data/               # people.dat & relationships.dat
     └── frontend/
+        ├── favicon.svg         # KinGraph graph-node logo & browser tab icon
         ├── index.html          # 6-tab Archival Plotter UI
         ├── style.css           # Light & dark theme design system + Visualizer styles
         └── script.js           # SVG Tree Studio, camera glide, SVG export & Visualizer

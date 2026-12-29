@@ -2239,3 +2239,147 @@ textarea:focus {
     color: #f3b562;
     font-weight: 600;
 }
+
+/* ================= PHASE 2: CLUSTERS, TOOLBAR FILTER & UNKNOWN PARENT ================= */
+.clusters-card {
+    margin-bottom: 1.5rem;
+}
+
+.cluster-chip-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    align-items: center;
+}
+
+.cluster-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.45rem 0.85rem;
+    border: 1.5px solid var(--border-ink);
+    border-radius: var(--radius-pill);
+    background: var(--bg-base);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: var(--shadow-offset-sm);
+    transition: transform 0.2s var(--ease-morph), background-color 0.2s ease, border-color 0.2s ease;
+}
+
+.cluster-chip:hover {
+    transform: translateY(-1px);
+    background: var(--cobalt-soft);
+    border-color: var(--cobalt);
+}
+
+.cluster-chip.active {
+    background: var(--cobalt);
+    color: #fdfbf7;
+    border-color: var(--border-ink);
+}
+
+.cluster-chip-id {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    opacity: 0.8;
+}
+
+.cluster-chip-count {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    padding: 0.1rem 0.42rem;
+    border-radius: var(--radius-pill);
+    background: var(--bg-recessed);
+    color: var(--text-secondary);
+}
+
+.cluster-chip.active .cluster-chip-count {
+    background: rgba(255, 255, 255, 0.22);
+    color: #fdfbf7;
+}
+
+.toolbar-select {
+    height: 30px;
+    padding: 0 0.55rem;
+    border: 1.5px solid var(--border-ink);
+    border-radius: var(--radius-sm);
+    background: var(--bg-paper);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    font-weight: 600;
+    cursor: pointer;
+    width: auto;
+    min-width: 132px;
+}
+
+.toolbar-select:focus {
+    outline: none;
+    box-shadow: var(--shadow-offset-sm);
+}
+
+.label-with-helper {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.35rem;
+}
+
+.label-with-helper label {
+    margin-bottom: 0;
+}
+
+.inline-helper-btn {
+    border: 1px dashed var(--cobalt);
+    background: var(--cobalt-soft);
+    color: var(--cobalt);
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 600;
+    padding: 0.18rem 0.5rem;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.mt-helper {
+    margin-top: 0.4rem;
+}
+
+.inline-helper-btn:hover {
+    background: var(--cobalt);
+    color: #fdfbf7;
+}
+
+[data-theme="dark"] .btn-danger {
+    background: #2e1d19;
+    color: #f4a490;
+    border-color: #7c3c2f;
+}
+
+[data-theme="dark"] .btn-danger:hover {
+    background: #c84b31;
+    color: #fff;
+    border-color: #c84b31;
+}
+
+[data-theme="dark"] .toolbar-select {
+    background: var(--bg-base);
+    color: var(--text-primary);
+}
+
+[data-theme="dark"] .cluster-chip {
+    background: var(--bg-recessed);
+}
+
+[data-theme="dark"] .cluster-chip.active {
+    background: var(--cobalt);
+    color: #12110f;
+}
